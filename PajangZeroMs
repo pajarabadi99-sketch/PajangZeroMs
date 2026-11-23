@@ -191,7 +191,7 @@ local MENU_ICONS={
 MENU_ICONS.connection={paths={{7,2,7,7},{17,2,17,7},{5,7,19,7,19,12,16,16,8,16,5,12,5,7},{12,16,12,22}}}
 MENU_ICONS.discord={paths={{4,17,6,14,6,9,8,5,12,3,16,5,18,9,18,14,20,17,4,17},{9,21,15,21}}}
 MENU_ICONS.title={paths={{3,7,7,11,12,3,17,11,21,7,19,19,5,19,3,7},{6,22,18,22}}}
-local ICON_ALIASES={farming="farmer",items="inventory",system="settings"}
+local ICON_ALIASES={take="drop",farming="farmer",items="inventory",system="settings"}
 function UI.icon(parent,name,x,y,size,token)
     local key=ICON_ALIASES[name] or name
     local data=MENU_ICONS[key] or MENU_ICONS.overview
@@ -251,6 +251,7 @@ local PAGES = {
     clear={title="Clear World",subtitle="Bersihkan world dengan perlindungan lock dan spawn.",nodes={}},
     splice={title="Splice",subtitle="Tanam pasangan seed untuk splice.",nodes={}},
     drop={title="Titik Drop",subtitle="Penyimpanan seed untuk Farm dan Pabrik.",nodes={}},
+    take={title="Titik Take",subtitle="Tempat ambil block untuk Auto Farm saat block hampir habis.",nodes={}},
     growscan={title="Growscan",subtitle="Data item, block dan pohon dalam world.",nodes={}},
     inventory={title="Tas",subtitle="Inventori, trash item dan pembelian lock.",nodes={}},
     vending={title="Vending",subtitle="Isi stock dan kosongkan vending milikmu.",nodes={}},
@@ -267,7 +268,7 @@ local PAGES = {
 }
 local GROUPS={
     {id="farming",title="Farming",mark="F",pages={"farm","farmer","pabrik","splice","dirt","clear"}},
-    {id="world",title="World",mark="W",pages={"drop","growscan"}},
+    {id="world",title="World",mark="W",pages={"drop","take","growscan"}},
     {id="items",title="Item",mark="I",pages={"inventory","vending"}},
     {id="tools",title="Utilitas",mark="U",pages={"title","chat","bonus","security"}},
     {id="system",title="Sistem",mark="S",pages={"settings","connection","discord","stats","key","updates"}},
@@ -465,7 +466,7 @@ Session.EngineControls={}
 Session.Mounted={}
 Session.RegistrationErrors={}
 local route={Farm="farm",Farmer="farmer",Pabrik="pabrik",["Dirt Farm"]="dirt",["Clear World"]="clear",Splice="splice",
-    ["Titik Drop"]="drop",Growscan="growscan",Tas="inventory",Vending="vending",["Auto Chat"]="chat",Bonus="bonus",
+    ["Titik Drop"]="drop",["Titik Take"]="take",Growscan="growscan",Tas="inventory",Vending="vending",["Auto Chat"]="chat",Bonus="bonus",
     Penjaga="security",Pengaturan="settings",Statistik="stats",Koneksi="connection",Discord="discord",Title="title"}
 local function copyValue(v)
     return type(v)=="table" and table.clone(v) or v
@@ -1294,6 +1295,12 @@ local State = {
     SeedKeep = 0,                 -- seed yang disisakan
     Dropped = 0,
     DropPause = false,            -- Auto Farm dijeda sementara (sedang pergi drop)
+    TakeBlock = true,             -- block hampir habis -> ambil dari titik take, lalu balik farm
+    TakeBelow = 20,               -- take kalau stok block (tas + yang terpasang di grid) <= ini
+    TakeUpTo = 190,               -- ambil sampai block di tas sebanyak ini
+    TakeWorld = "",               -- "" = world ini | "WORLD" | "WORLD:ID"
+    TakeX = -1, TakeY = -1,       -- posisi berdiri di titik take (-1 = titik kedatangan)
+    Taken = 0,                    -- total block yang sudah diambil
 }
 
 local Misc = {
@@ -2369,6 +2376,7 @@ Config.add("Farm", State, {
     "Mode", "PlaceMs", "BreakMs", "AfterBreakMs", "HitsOverride", "SelectedId", "Offsets",
     "CalibX", "CalibY", "AntiAfk", "MutePunch", "Visual", "LiteMode", "AutoCollect", "MultiTarget",
     "CollectAround", "CollectRadius", "CollectMode", "SeedDrop", "SeedDropAt", "SeedKeep",
+    "TakeBlock", "TakeBelow", "TakeUpTo", "TakeWorld", "TakeX", "TakeY",
 })
 Config.add("Clear", Clear, { "UseBlock", "ScaffoldId", "Collect", "Sweep" })
 Config.add("Farmer", Farmer, {
@@ -8589,6 +8597,176 @@ task.spawn(function()
     end
 end)
 
+-- Auto Take Block: stok block hampir habis -> jeda Auto Farm, pergi ke titik take (bisa world lain /
+-- WORLD:ID), pungut drop block yang dipakai farm, lalu balik ke posisi break awal dan lanjut.
+do
+    local function parseTarget(raw)
+        raw = tostring(raw or ""):gsub("%s", "")
+        local name, door = string.match(raw, "^([^:]*):(.+)$")
+        if not name then name = raw end
+        name = string.upper(name):gsub("[^A-Z0-9]", "")
+        if door == "" then door = nil end
+        return name, door
+    end
+    local function takePointSet()
+        if State.TakeX >= 0 then return true end
+        local name, door = parseTarget(State.TakeWorld)
+        if door then return true end
+        return name ~= "" and name ~= Guard.worldName()
+    end
+    Auto.takePointSet = takePointSet
+    Auto.parseTakeTarget = function() return parseTarget(State.TakeWorld) end
+
+    -- stok = block di tas + block yang sedang terpasang di tile grid (PNB: sebagian ada di world)
+    local function blockStock(block)
+        local n = invCount(block)
+        local px, py = getPlayerTile()
+        if px then
+            for key in pairs(farmOffsets()) do
+                local dx, dy = string.match(key, "^(-?%d+),(-?%d+)$")
+                if dx and tileAt("fg", px + tonumber(dx), py + tonumber(dy)) == block then n = n + 1 end
+            end
+        end
+        return n
+    end
+
+    -- Hasil: ok, alasan ("nopoint" | "home" | teks error), jumlah block terambil
+    local function takeTrip(block, upTo, live, say)
+        say = say or function() end
+        if not takePointSet() then
+            say("Titik take belum diatur (tab Titik Take), take dilewati")
+            return false, "nopoint", 0
+        end
+        local name, door = parseTarget(State.TakeWorld)
+        local home = Guard.worldName()
+        if name == "" then name = home end
+        Pabrik.Traveling = true
+        local pendingUntil = os.clock() + 2
+        while live() and Drops.Pool and Drops.Pool.busy > 0 and os.clock() < pendingUntil do task.wait(0.05) end
+        if not live() or (Drops.Pool and Drops.Pool.busy > 0) then
+            Pabrik.Traveling = false
+            autoEnd()
+            return false, "Collect belum selesai / sesi dihentikan; take ditunda", 0
+        end
+        local away = name ~= home
+        local ok, why, got = true, nil, 0
+        if away or door then
+            say("Pergi ke " .. name .. (door and (":" .. door) or "") .. " untuk ambil block")
+            local okw, err = goWorld(name, door)
+            if not okw then ok, why = false, "gagal masuk " .. name .. " (" .. tostring(err) .. ")" end
+        end
+        if ok and live() and State.TakeX >= 0 then
+            say(("Jalan ke posisi take (%d,%d)"):format(State.TakeX, State.TakeY))
+            if not walkTo(State.TakeX, State.TakeY, 60, function() return not live() end) then
+                ok, why = false, "tidak bisa jalan ke posisi take"
+            end
+        end
+        if ok and live() then
+            Drops.bindWorld()
+            local t0 = os.clock()
+            while live() and not Drops.list and os.clock() - t0 < 4 do
+                pcall(findDropRefs)
+                if Drops.list then break end
+                task.wait(0.5)
+            end
+            if not Drops.list then ok, why = false, "daftar drop belum terbaca; tekan Hubungkan ke game" end
+        end
+        if ok and live() then
+            say("Ambil block " .. itemName(block))
+            local before = invCount(block)
+            local function want() return live() and invCount(block) < upTo end
+            Move.NoZone = true -- drop di titik take / titik drop boleh diambil
+            Move.WorkCollect = true
+            autoBegin()
+            for _ = 1, 4 do
+                if not want() then break end
+                local b0 = invCount(block)
+                pcall(Move.fetchDrops, want, 999, function(d) return d.id == block end, 40)
+                releaseInput()
+                task.wait(0.4)
+                if invCount(block) <= b0 then break end
+            end
+            Move.WorkCollect, Move.NoZone = false, false
+            releaseInput()
+            autoEnd()
+            got = math.max(0, invCount(block) - before)
+            if got > 0 then
+                local msg = ("Take %s x%d di %s"):format(itemName(block), got, Guard.worldName())
+                say(msg)
+                notify("Take Block", msg, 4)
+                Hook.send("pabrik", msg)
+            elseif live() then
+                ok, why = false, "tidak ada drop " .. itemName(block) .. " di titik take"
+            end
+        end
+        if not live() then ok, why = false, "Take dibatalkan" end
+        if not ok then
+            say("Take gagal: " .. tostring(why))
+            notify("Take Block", "Take gagal: " .. tostring(why), 5)
+            Hook.send("pabrik", "Take gagal: " .. tostring(why))
+        end
+        if away and home ~= "" and Guard.worldName() ~= home and State.RunId then
+            say("Pulang ke " .. home)
+            local okh = goWorld(home, nil)
+            if not okh then
+                task.wait(5)
+                okh = goWorld(home, nil)
+            end
+            if not okh then
+                Pabrik.Traveling = false
+                autoEnd()
+                return false, "home", got
+            end
+        end
+        Pabrik.Traveling = false
+        autoEnd()
+        return ok, why, got
+    end
+    Auto.takeTrip = takeTrip
+
+    task.spawn(function()
+        while alive() do
+            task.wait(0.5)
+            local block = State.SelectedId
+            if State.Running and State.TakeBlock ~= false and not State.Override and block
+                and farmMode() ~= "Break saja" and takePointSet() and not State.DropPause
+                and not Drops.WorkBusy and (not Drops.Pool or Drops.Pool.busy == 0)
+                and os.clock() >= (State.TakeOffUntil or 0) then
+                local upTo = math.clamp(math.floor(State.TakeUpTo or 190), 2, 200)
+                local below = math.min(math.floor(State.TakeBelow or 20), upTo - 1)
+                local s = playerState()
+                if s and blockStock(block) <= below and invCount(block) < upTo then
+                    local hx, hy = startNode(s)
+                    local runId = State.RunId
+                    local function live() return State.Running and alive() and State.RunId == runId end
+                    State.DropPause = true
+                    task.wait(0.8) -- tunggu pukulan terakhir selesai
+                    local ok, why, got = false, "Take dibatalkan", 0
+                    if live() then
+                        ok, why, got = takeTrip(block, upTo, live, function(t) State.LastAction = t end)
+                    end
+                    State.Taken = (State.Taken or 0) + (got or 0)
+                    if not ok then
+                        State.TakeError = tostring(why)
+                        State.TakeOffUntil = os.clock() + ((why == "nopoint") and 60 or 90)
+                    else State.TakeError, State.TakeOffUntil = nil, 0 end
+                    if why == "home" then
+                        stopFarm("Gagal pulang ke world farm")
+                    elseif live() then
+                        State.LastAction = ("Jalan balik ke posisi farm (%d,%d)"):format(hx, hy)
+                        if not walkTo(hx, hy, 60, function() return not live() end) then
+                            stopFarm("Gagal balik ke posisi farm, Auto Farm dihentikan")
+                        else
+                            State.LastAction = State.TakeError and ("Take tertunda: " .. State.TakeError) or "Lanjut Auto Farm"
+                        end
+                    end
+                    State.DropPause = false
+                end
+            end
+        end
+    end)
+end
+
 local PHASE_NAME = { panen = "PANEN", ambil = "AMBIL BLOCK", tanam = "TANAM", ["break"] = "BREAK", tunggu = "TUNGGU" }
 
 local function breakReady()
@@ -11572,6 +11750,7 @@ Box.FarmCtl = box(FarmTab, "Kontrol", true)
 Box.FarmBlock = box(FarmTab, "Block", true)
 Box.FarmSpeed = box(FarmTab, "Mode & Kecepatan", false)
 Box.FarmDrop = box(FarmTab, "Drop seed", false)
+Box.FarmTake = box(FarmTab, "Take block", false)
 safe(function()
     Box.FarmDrop:Toggle({Title="Auto Drop Seed",Desc="Antar seed hasil break ke Titik Drop, lalu kembali melanjutkan farm",
         Value=State.SeedDrop,Callback=function(on) State.SeedDrop=on end})
@@ -11580,6 +11759,15 @@ addNumber(Box.FarmDrop,{Title="Drop saat seed mencapai",Min=2,Max=200,Step=1,Def
     Callback=function(v) State.SeedDropAt=math.floor(v) end})
 addNumber(Box.FarmDrop,{Title="Seed yang disisakan",Min=0,Max=199,Step=1,Default=State.SeedKeep,
     Callback=function(v) State.SeedKeep=math.floor(v) end})
+
+safe(function()
+    Box.FarmTake:Toggle({Title="Auto Take Block",Desc="Block hampir habis: ambil dari Titik Take, lalu kembali ke posisi farm",
+        Value=State.TakeBlock,Callback=function(on) State.TakeBlock=on end})
+end)
+addNumber(Box.FarmTake,{Title="Take saat block tersisa",Min=1,Max=199,Step=1,Default=State.TakeBelow,
+    Callback=function(v) State.TakeBelow=math.floor(v) end})
+addNumber(Box.FarmTake,{Title="Ambil sampai block",Min=2,Max=200,Step=1,Default=State.TakeUpTo,
+    Callback=function(v) State.TakeUpTo=math.floor(v) end})
 
 safe(function()
     UI.FarmToggle = Box.FarmCtl:Toggle({
@@ -14639,6 +14827,83 @@ do (function()
             if UI.DropPointStatus and txt ~= UI.DropPointShown then
                 UI.DropPointShown = txt
                 pcall(function() UI.DropPointStatus:SetDesc(txt) end)
+            end
+            task.wait(1)
+        end
+    end)
+end)() end
+
+-- ===== TAB: TITIK TAKE (Auto Take Block milik Auto Farm) =====
+do (function()
+    local TTab = makeTab("Titik Take", "map-pin", "farm")
+
+    safe(function()
+        UI.TakePointStatus = TTab:Paragraph({ Title = "Titik Take", Desc = "-" })
+    end)
+
+    local tBox = box(TTab, "Atur titik take block", true)
+
+    safe(function()
+        UI.TakeWorldInput = tBox:Input({
+            Title = "World take",
+            Desc = "Kosong = world ini | WORLD | WORLD:ID (masuk lewat pintu ID)",
+            Value = State.TakeWorld,
+            Placeholder = "STORAGE:1",
+            Callback = function(t) State.TakeWorld = tostring(t or "") end,
+        })
+    end)
+
+    safe(function()
+        tBox:Button({
+            Title = "Pakai posisi sekarang untuk take",
+            Desc = "Berdiri di dekat block yang mau diambil (boleh di world lain), lalu tekan",
+            Callback = function()
+                local x, y = Auto.here()
+                if not x then
+                    notify("Titik Take", "Kamu belum masuk world", 3)
+                    return
+                end
+                State.TakeX, State.TakeY = x, y
+                if not string.find(State.TakeWorld or "", ":", 1, true) then
+                    State.TakeWorld = Guard.worldName()
+                    if UI.TakeWorldInput then pcall(function() UI.TakeWorldInput:Set(State.TakeWorld) end) end
+                end
+                notify("Titik Take", ("Posisi take (%d,%d) di %s"):format(x, y, State.TakeWorld), 4)
+            end,
+        })
+    end)
+
+    safe(function()
+        tBox:Button({
+            Title = "Hapus posisi take",
+            Desc = "Take di titik kedatangan (pintu) saja",
+            Callback = function()
+                State.TakeX, State.TakeY = -1, -1
+                notify("Titik Take", "Posisi take dihapus", 3)
+            end,
+        })
+    end)
+
+    task.spawn(function()
+        while alive() do
+            local name, door = Auto.parseTakeTarget()
+            local here = Guard.worldName()
+            local point
+            if State.TakeX < 0 and not door and (name == "" or name == here) then
+                point = "belum diatur"
+            else
+                point = (name ~= "" and name or "world ini") .. (door and (" pintu " .. door) or "")
+                    .. (State.TakeX >= 0 and (" (" .. State.TakeX .. "," .. State.TakeY .. ")") or " (titik kedatangan)")
+            end
+            local txt = table.concat({
+                "Titik  : " .. point,
+                "Dipakai: Auto Farm (otomatis saat stok block <= " .. tostring(State.TakeBelow) .. ")",
+                ("Diambil: %d block"):format(State.Taken or 0),
+                "Catatan: jatuhkan block di titik ini, script akan memungutnya sendiri",
+            }, "\n")
+            if UI.TakePointStatus and txt ~= UI.TakePointShown then
+                UI.TakePointShown = txt
+                pcall(function() UI.TakePointStatus:SetDesc(txt) end)
             end
             task.wait(1)
         end
