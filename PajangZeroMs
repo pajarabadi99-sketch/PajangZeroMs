@@ -1,1004 +1,98 @@
--- Zekio Supreme Premium P10 | startup and Farm repair
--- The readable build avoids an extra, synchronous payload-unpacking step.
-local Boot = { Done = false, Stage = "Menyiapkan menu premium" }
-do
-    local environment = _G
-    if type(getgenv) == "function" then
-        local ok, value = pcall(getgenv)
-        if ok and type(value) == "table" then environment = value end
-    end
-    Boot.G = environment
 
-    -- A failed old startup may leave a non-table value in the global session.
-    for _, key in ipairs({ "__ZekioPremiumUI", "__ZekioSupremePremiumEngine", "__KzoyzOpus" }) do
-        local previous = environment[key]
-        if type(previous) == "table" then
-            local cleanup = rawget(previous, "Cleanup")
-            if type(cleanup) == "function" then pcall(cleanup) end
-        end
-        environment[key] = nil
-    end
-
-    local gui, label
-    function Boot.Show(message)
-        Boot.Stage = tostring(message)
-        pcall(function()
-            if not label then
-                local players = game:GetService("Players")
-                local player = players.LocalPlayer
-                local fallback = player and (player:FindFirstChildOfClass("PlayerGui") or player:FindFirstChild("PlayerGui"))
-                local root = fallback
-                if type(gethui) == "function" then
-                    local ok, value = pcall(gethui)
-                    if ok and value then root = value end
-                end
-                if not root then return end
-                gui = Instance.new("ScreenGui")
-                gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "ZekioPremiumStartup", false, 2000000
-                local parentOK = pcall(function() gui.Parent = root end)
-                if not parentOK and fallback then gui.Parent = fallback end
-                label = Instance.new("TextLabel")
-                label.Name = "Message"
-                label.Size = UDim2.new(0.9, 0, 0, 160)
-                label.Position = UDim2.new(0.05, 0, 0.7, 0)
-                label.BackgroundColor3, label.TextColor3 = Color3.fromRGB(20, 22, 29), Color3.fromRGB(245, 245, 245)
-                label.TextSize, label.TextWrapped = 14, true
-                label.TextXAlignment, label.TextYAlignment = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
-                label.Parent = gui
-            end
-            label.Text = "ZEKIO SUPREME PREMIUM P10\n" .. Boot.Stage:sub(1, 1300)
-        end)
-    end
-    function Boot.Close()
-        Boot.Done = true
-        if gui then pcall(function() gui:Destroy() end) end
-        gui, label = nil, nil
-    end
-    function Boot.Fail(message)
-        Boot.Done = true
-        Boot.Show("Menu gagal dibuka: " .. tostring(message) .. "\nKirim screenshot pesan ini.")
-        warn("[Zekio Premium startup] " .. tostring(message))
-    end
-    Boot.Show(Boot.Stage)
-end
-
-local Premium
-local uiOk, uiError = xpcall(function()
-Premium=(function()
--- Zekio Supreme Premium | P10 FULL
--- Native premium UI with the r29 Farm repair.
--- License provider is not configured in this build.
-local G = Boot.G
-local Session = { Connections = {}, PageConnections = {}, Values = {}, Controls = {}, Sections = {}, SectionButtons = {}, Closed = false }
-G.__ZekioPremiumUI = Session
-local Players = game:GetService("Players")
-local Input = game:GetService("UserInputService")
-local player = Players.LocalPlayer
-assert(player, "Jalankan script dari client Roblox setelah masuk game.")
-local playerGui = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 15)
-assert(playerGui, "PlayerGui belum tersedia.")
-local UI = { Page = "overview", Group = "farming", Theme = "Gelap", Scale = 1, Width = 640, Height = 380, Transparency = .18, Surfaces = setmetatable({}, { __mode = "k" }), Styles = setmetatable({}, { __mode = "k" }) }
-local function alive() return not Session.Closed and G.__ZekioPremiumUI == Session end
-local V = Session.Values
-local COLORS = {
-    Gelap = { bg="16141E", side="111018", card="211E2B", input="191622", raised="2A2537", line="373040", text="F2EEF9", muted="B4A9C4", accent="AD89FF", soft="342548", onAccent="211331", mainIcon="63D995", mainIconSelected="14532D" },
-    Terang = { bg="F6F4FB", side="EEE9F6", card="FFFFFF", input="F8F6FC", raised="EDE7F5", line="DCD4E8", text="282035", muted="6E627F", accent="7846CB", soft="EBE0FD", onAccent="FFFFFF", mainIcon="218048", mainIconSelected="CBFFD9" },
-}
-local function color(key) return Color3.fromHex(COLORS[UI.Theme][key]) end
-function UI.tint(instance, property, key)
-    local properties = UI.Styles[instance] or {}; UI.Styles[instance] = properties
-    properties[property] = key; instance[property] = color(key)
-end
-function UI.theme(name)
-    UI.Theme = COLORS[name] and name or "Gelap"
-    for instance, properties in pairs(UI.Styles) do
-        if instance.Parent then for property, key in pairs(properties) do instance[property] = color(key) end
-        else UI.Styles[instance] = nil end
-    end
-end
--- Surface backgrounds fade independently; text, icons and strokes stay crisp.
-function UI.surfaceAlpha(role)
-    local amount=UI.Transparency
-    if role=="window" then return amount end
-    if role=="sidebar" then return amount/(amount+.03) end
-    if role=="card" then return amount/(amount+.10) end
-    return amount*(role=="floating" and .25 or .30)
-end
-function UI.surface(object,role)
-    local opacity=UI.surfaceAlpha(role)
-    UI.Surfaces[object]={role=role,last=opacity}
-    object.BackgroundTransparency=opacity
-end
-function UI.setTransparency(percent)
-    local value=math.clamp(tonumber(percent) or 18,0,40)
-    V["ui.transparency"]=value;UI.Transparency=value/100
-    for object,spec in pairs(UI.Surfaces) do
-        -- Respect explicit overrides on transparent section headers or shades.
-        if object.Parent and math.abs(object.BackgroundTransparency-spec.last)<.00001 then
-            spec.last=UI.surfaceAlpha(spec.role)
-            object.BackgroundTransparency=spec.last
-        else UI.Surfaces[object]=nil end
-    end
-end
-local function make(class, properties, parent)
-    local o = Instance.new(class)
-    for key, value in pairs(properties or {}) do o[key] = value end
-    o.Parent = parent
-    return o
-end
-local function connect(signal, callback, pageScope)
-    local c = signal:Connect(callback)
-    local list = pageScope and Session.PageConnections or Session.Connections
-    list[#list + 1] = c; return c
-end
-local function round(parent, radius) make("UICorner", { CornerRadius = UDim.new(0, radius or 10) }, parent) end
-local function outline(parent)
-    local stroke = make("UIStroke", { Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, parent)
-    UI.tint(stroke, "Color", "line")
-end
-local function padding(parent, amount)
-    make("UIPadding", { PaddingTop=UDim.new(0,amount), PaddingBottom=UDim.new(0,amount), PaddingLeft=UDim.new(0,amount), PaddingRight=UDim.new(0,amount) }, parent)
-end
-local function stack(parent, gap)
-    return make("UIListLayout", { Padding=UDim.new(0,gap or 10), SortOrder=Enum.SortOrder.LayoutOrder }, parent)
-end
-local function label(parent, text, size, token, properties)
-    local o = make("TextLabel", { BackgroundTransparency=1, Text=text, Font=Enum.Font.Gotham, TextSize=size or 13,
-        TextXAlignment=Enum.TextXAlignment.Left, TextYAlignment=Enum.TextYAlignment.Center, BorderSizePixel=0 }, parent)
-    UI.tint(o,"TextColor3",token or "text")
-    for k,v in pairs(properties or {}) do o[k]=v end
-    return o
-end
-local function frame(parent, size, token, properties)
-    local o=make("Frame",{Size=size,BorderSizePixel=0},parent)
-    if token then UI.tint(o,"BackgroundColor3",token) else o.BackgroundTransparency=1 end
-    if token=="card" and properties and properties.Name=="ContentCard" then UI.surface(o,"card") end
-    for k,v in pairs(properties or {}) do o[k]=v end
-    return o
-end
-local function button(parent, text, size, callback, primary, pageScope)
-    local b=make("TextButton",{Text=text,Size=size,Font=Enum.Font.GothamBold,TextSize=12,BorderSizePixel=0,AutoButtonColor=true},parent)
-    UI.tint(b,"BackgroundColor3",primary and "accent" or "raised")
-    UI.surface(b,"control")
-    UI.tint(b,"TextColor3",primary and "onAccent" or "text");round(b,9)
-    if callback then connect(b.MouseButton1Click,function() if alive() then callback() end end,pageScope) end
-    return b
-end
--- Original native line icons. No image assets or external icon library.
-local MENU_ICONS={
-    overview={rects={{2,2,8,8,2},{14,2,8,5,2},{14,11,8,11,2},{2,14,8,8,2}}},
-    farm={paths={{4,21,17,8},{4,6,9,3,14,3,19,6,22,12},{9,3,8,8},{15,4,14,10}}},
-    farmer={paths={{12,22,12,11},{12,14,6,13,3,8,8,7,12,10,12,14},{12,11,14,5,21,3,21,8,17,12,12,12}}},
-    pabrik={paths={{2,22,2,11,8,7,8,11,14,7,14,11,22,11,22,22,2,22},{16,11,16,2,20,2,20,11},{6,16,6,18},{12,16,12,18},{18,16,18,18}}},
-    dirt={paths={{2,6,12,2,22,6,12,10,2,6},{2,12,12,16,22,12},{2,18,12,22,22,18}}},
-    clear={paths={{3,15,13,5,16,5,22,11,22,14,14,22,9,22,3,16,3,15},{8,10,17,19},{10,22,23,22}}},
-    splice={paths={{6,6,6,18},{6,13,12,13,18,7,18,6}},circles={{6,4,2},{6,20,2},{18,4,2}}},
-    door={rects={{4,2,16,20,2}},circles={{16,12,0.7}},paths={{1,12,10,12},{7,9,10,12,7,15}}},
-    drop={paths={{12,22,4.5,11.5,4,8,5,5,8,2.5,12,2,16,2.5,19,5,20,8,19.5,11.5,12,22}},circles={{12,8,2.5}}},
-    growscan={paths={{2,8,2,2,8,2},{16,2,22,2,22,8},{22,16,22,22,16,22},{8,22,2,22,2,16},{6,12,18,12}},circles={{12,12,3}}},
-    inventory={rects={{6,6,12,16,3},{8,13,8,6,2}},paths={{9,6,9,2,15,2,15,6},{3,11,3,17},{21,11,21,17}}},
-    vending={rects={{4,11,16,11,1},{14,15,4,7,1}},paths={{2,11,5,3,19,3,22,11,2,11},{8,3,7,11},{16,3,17,11},{7,16,10,16}}},
-    chat={paths={{4,3,20,3,22,5,22,15,20,17,9,17,3,22,3,5,4,3},{7,8,17,8},{7,12,14,12}}},
-    bonus={rects={{3,10,18,12,1},{2,7,20,4,1}},paths={{12,7,12,22},{12,7,8,7,5,5,5,3,7,2,10,3,12,7},{12,7,16,7,19,5,19,3,17,2,14,3,12,7}}},
-    security={paths={{12,2,21,6,20,14,17,19,12,22,7,19,4,14,3,6,12,2},{8,12,11,15,17,9}}},
-    settings={circles={{12,12,7},{12,12,3}},paths={{20,12,22,12},{17.6569,17.6569,19.0711,19.0711},{12,20,12,22},{6.3431,17.6569,4.9289,19.0711},{4,12,2,12},{6.3431,6.3431,4.9289,4.9289},{12,4,12,2},{17.6569,6.3431,19.0711,4.9289}}},
-    stats={paths={{2,2,2,22,22,22}},rects={{6,13,3,8,0.6},{11,8,3,13,0.6},{16,3,3,18,0.6}}},
-    key={circles={{7,8,5}},paths={{10.5,11.5,21,22},{16,17,19,14},{19,20,22,17}}},
-    updates={rects={{5,2,15,20,2}},paths={{3,6,7,6},{3,12,7,12},{3,18,7,18},{10,7,16,7},{10,12,16,12},{10,17,14,17}}},
-    world={circles={{12,12,10}},paths={{2,12,22,12},{4,7,20,7},{4,17,20,17},{12,2,8.5,5,7,12,8.5,19,12,22},{12,2,15.5,5,17,12,15.5,19,12,22}}},
-    tools={paths={{13,2,15.5,8.5,22,11,15.5,13.5,13,20,10.5,13.5,4,11,10.5,8.5,13,2},{4,2,4,6},{2,4,6,4}}},
-}
-MENU_ICONS.connection={paths={{7,2,7,7},{17,2,17,7},{5,7,19,7,19,12,16,16,8,16,5,12,5,7},{12,16,12,22}}}
-MENU_ICONS.discord={paths={{4,17,6,14,6,9,8,5,12,3,16,5,18,9,18,14,20,17,4,17},{9,21,15,21}}}
-MENU_ICONS.title={paths={{3,7,7,11,12,3,17,11,21,7,19,19,5,19,3,7},{6,22,18,22}}}
-local ICON_ALIASES={take="drop",farming="farmer",items="inventory",system="settings"}
-function UI.icon(parent,name,x,y,size,token)
-    local key=ICON_ALIASES[name] or name
-    local data=MENU_ICONS[key] or MENU_ICONS.overview
-    local host=frame(parent,UDim2.fromOffset(size,size),nil,{Name="MenuIcon_"..name,Position=UDim2.fromOffset(x,y),Active=false})
-    local canvas=frame(host,UDim2.fromOffset(24,24),nil,{Name="IconCanvas",Active=false})
-    make("UIScale",{Scale=size/24},canvas)
-    token=token or "accent"
-    for _,path in ipairs(data.paths or {}) do
-        for i=1,#path-2,2 do
-            local x1,y1,x2,y2=path[i],path[i+1],path[i+2],path[i+3]
-            local dx,dy=x2-x1,y2-y1
-            local line=frame(canvas,UDim2.fromOffset(math.sqrt(dx*dx+dy*dy),2),token,{
-                AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromOffset((x1+x2)/2,(y1+y2)/2),Rotation=math.deg(math.atan2(dy,dx)),Active=false})
-            round(line,1)
-        end
-    end
-    local function ring(px,py,w,h,radius)
-        local shape=frame(canvas,UDim2.fromOffset(w,h),nil,{Position=UDim2.fromOffset(px,py),Active=false})
-        round(shape,radius)
-        local stroke=make("UIStroke",{Thickness=2,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},shape)
-        UI.tint(stroke,"Color",token)
-    end
-    for _,c in ipairs(data.circles or {}) do ring(c[1]-c[3],c[2]-c[3],c[3]*2,c[3]*2,99) end
-    for _,r in ipairs(data.rects or {}) do ring(r[1],r[2],r[3],r[4],r[5]) end
-    return host
-end
--- Visible labels are separate from decorative icons, keeping the whole row clickable.
-function UI.menuLabel(b,text,name,height,selected,hasArrow,isMain)
-    b.TextTransparency=1
-    local token=selected and "onAccent" or "text"
-    local iconToken=selected and "onAccent" or "accent"
-    if isMain then iconToken=selected and "mainIconSelected" or "mainIcon" end
-    UI.icon(b,name,10,(height-18)/2,18,iconToken)
-    label(b,text,isMain and 14 or 12,token,{Name="MenuTitle",Position=UDim2.fromOffset(36,0),Size=UDim2.new(1,hasArrow and -62 or -44,1,0),Font=Enum.Font.GothamBold,TextWrapped=true,Active=false})
-end
-
-local function value(key, initial)
-    if V[key]==nil then V[key]=initial end
-    return V[key]
-end
-local function t(key,title,description,default) return {kind="toggle",key=key,title=title,description=description,default=default or false} end
-local function f(key,title,placeholder,default) return {kind="input",key=key,title=title,placeholder=placeholder or "",default=default or ""} end
-local function n(key,title,default,min,max) return {kind="input",key=key,title=title,default=default,number=true,min=min,max=max,placeholder=tostring(default)} end
-local function s(key,title,choices,default) return {kind="select",key=key,title=title,choices=choices,default=default or choices[1]} end
-local function r(key,title,default,min,max,step,unit) return {kind="slider",key=key,title=title,default=default,min=min,max=max,step=step,unit=unit} end
-local function info(text) return {kind="info",title=text} end
-local function pair(a,b) return {kind="pair",items={a,b}} end
-local function group(title, rows) return {title=title,rows=rows} end
-local seeds={"Dirt Seed","Grass Seed","Sugar Cane Seed","Lava Seed"}
-local blocks={"Dirt","Grass","Sugar Cane","Lava"}
-local PAGES = {
-    overview={title="Ringkasan",subtitle="Status sesi dan akses cepat.",nodes={}},
-    farm={title="Farm",subtitle="Place, break, collect dan pengaturan Grid Tile.",nodes={}},
-    farmer={title="Farmer",subtitle="Harvest pohon ready dan tanam pada tile terjangkau.",nodes={}},
-    pabrik={title="Pabrik",subtitle="Harvest → ambil block → break → tanam.",nodes={}},
-    dirt={title="Dirt Farm",subtitle="Bangun lahan, gali per baris dan prioritaskan lava.",nodes={}},
-    clear={title="Clear World",subtitle="Bersihkan world dengan perlindungan lock dan spawn.",nodes={}},
-    splice={title="Splice",subtitle="Tanam pasangan seed untuk splice.",nodes={}},
-    drop={title="Titik Drop",subtitle="Penyimpanan seed untuk Farm dan Pabrik.",nodes={}},
-    take={title="Titik Take",subtitle="Tempat ambil block untuk Auto Farm saat block hampir habis.",nodes={}},
-    growscan={title="Growscan",subtitle="Data item, block dan pohon dalam world.",nodes={}},
-    inventory={title="Tas",subtitle="Inventori, trash item dan pembelian lock.",nodes={}},
-    vending={title="Vending",subtitle="Isi stock dan kosongkan vending milikmu.",nodes={}},
-    title={title="Title",subtitle="OF LEGEND • tampilan nama di layar sendiri.",nodes={}},
-    chat={title="Auto Chat",subtitle="Susun dan kirim pesan dengan interval pilihan.",nodes={}},
-    bonus={title="Bonus",subtitle="Quest, redeem dan kode bonus.",nodes={}},
-    security={title="Keamanan",subtitle="Penjaga dan pengaturan respons sesi.",nodes={}},
-    settings={title="Setelan",subtitle="Tampilan, karakter dan opsi performa.",nodes={}},
-    connection={title="Koneksi",subtitle="Hubungkan data game, konfigurasi dan auto reconnect.",nodes={}},
-    discord={title="Discord",subtitle="Atur notifikasi webhook dan laporan statistik.",nodes={}},
-    stats={title="Statistik",subtitle="Catatan hasil aktivitas sesi ini.",nodes={}},
-    key={title="Akun & Key",subtitle="Informasi akun dan status konfigurasi lisensi.",nodes={}},
-    updates={title="Update",subtitle="Zekio Supreme Premium • Build P10.",nodes={}},
-}
-local GROUPS={
-    {id="farming",title="Farming",mark="F",pages={"farm","farmer","pabrik","splice","dirt","clear"}},
-    {id="world",title="World",mark="W",pages={"drop","take","growscan"}},
-    {id="items",title="Item",mark="I",pages={"inventory","vending"}},
-    {id="tools",title="Utilitas",mark="U",pages={"title","chat","bonus","security"}},
-    {id="system",title="Sistem",mark="S",pages={"settings","connection","discord","stats","key","updates"}},
-}
-Session.Pages=PAGES
-Session.Build="PREMIUM P10"
-Session.MenuCount=0
-for _ in pairs(PAGES) do Session.MenuCount=Session.MenuCount+1 end
-
--- Native UI only. Nothing below imports or controls gameplay.
-local gui=make("ScreenGui",{Name="ZekioSupremePremiumUI",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=1600,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
-local parent=playerGui
-if type(gethui)=="function" then local ok,result=pcall(gethui);if ok and result then parent=result end end
-local parentOK=pcall(function() gui.Parent=parent end);if not parentOK then gui.Parent=playerGui end
-Session.Gui=gui
-local root=frame(gui,UDim2.fromScale(1,1),nil,{Name="Viewport"})
-local host=frame(root,UDim2.fromOffset(640,380),nil,{Name="WindowHost",Position=UDim2.fromOffset(20,20)})
-local window=frame(host,UDim2.fromOffset(640,380),"bg",{Name="PremiumWindow",Active=true,Position=UDim2.fromOffset(0,0)})
-local windowScale=make("UIScale",{Name="ResponsiveScale",Scale=1},window)
-round(window,16);outline(window);UI.surface(window,"window")
-local header=frame(window,UDim2.new(1,0,0,68),nil)
-local headerLine=frame(header,UDim2.new(1,0,0,1),"line",{Position=UDim2.new(0,0,1,-1)})
-local logo=frame(header,UDim2.fromOffset(38,38),"soft",{Position=UDim2.fromOffset(15,15)})
-round(logo,11)
-label(logo,"Z",25,"accent",{Font=Enum.Font.GothamBold,Position=UDim2.fromOffset(5,-1),Size=UDim2.fromOffset(28,36)})
-label(logo,"S",25,"accent",{Font=Enum.Font.GothamBold,Position=UDim2.fromOffset(14,5),Size=UDim2.fromOffset(27,36)})
-local title=label(header,"Zekio Supreme",17,"text",{Font=Enum.Font.GothamBold,Position=UDim2.fromOffset(65,13),Size=UDim2.new(1,-170,0,23)})
-local edition=label(header,"PREMIUM  •  GROWBLOX",11,"accent",{Position=UDim2.fromOffset(65,38),Size=UDim2.new(1,-170,0,16)})
-local dragArea=make("TextButton",{Name="WindowDragHandle",Text="",BackgroundTransparency=1,AutoButtonColor=false,Position=UDim2.fromOffset(54,0),Size=UDim2.new(1,-144,1,0)},header)
-local menuButton=button(header,"≡",UDim2.fromOffset(36,40),function() UI.drawer(not UI.Drawer) end,false)
-menuButton.Position=UDim2.fromOffset(8,14);menuButton.Visible=false
-local minimize=button(header,"−",UDim2.fromOffset(34,36),function() UI.closePopup();window.Visible=false;UI.Bubble.Visible=true end,false)
-minimize.Position=UDim2.new(1,-84,0,16)
-local close=button(header,"×",UDim2.fromOffset(34,36),function() Session.Cleanup() end,false)
-close.Position=UDim2.new(1,-44,0,16)
-local body=frame(window,UDim2.new(1,0,1,-98),nil,{Position=UDim2.fromOffset(0,68)})
-local side=make("ScrollingFrame",{Name="Navigation",BackgroundTransparency=0,BorderSizePixel=0,Size=UDim2.new(0,170,1,0),ScrollBarThickness=4,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.None,ScrollingDirection=Enum.ScrollingDirection.Y,ClipsDescendants=true},body)
-UI.tint(side,"BackgroundColor3","side");UI.tint(side,"ScrollBarImageColor3","accent");UI.surface(side,"sidebar")
-local nav=frame(side,UDim2.fromOffset(146,0),nil,{Position=UDim2.fromOffset(10,10)})
-local navLayout=stack(nav,4)
-local sideLine=frame(body,UDim2.new(0,1,1,0),"line",{Position=UDim2.fromOffset(170,0)})
-local content=make("ScrollingFrame",{Name="PageContent",BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(171,0),Size=UDim2.new(1,-171,1,0),ScrollBarThickness=4,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.None,ScrollingDirection=Enum.ScrollingDirection.Y,ClipsDescendants=true},body)
-UI.tint(content,"ScrollBarImageColor3","accent")
-local footer=frame(window,UDim2.new(1,0,0,30),"side",{Position=UDim2.new(0,0,1,-30)})
-UI.surface(footer,"sidebar")
-local footerText=label(footer,"Zekio Supreme Premium • Growblox",11,"muted",{Position=UDim2.fromOffset(13,0),Size=UDim2.new(1,-55,1,0)})
-label(footer,"P10",11,"accent",{Position=UDim2.new(1,-38,0,0),Size=UDim2.fromOffset(25,30),TextXAlignment=Enum.TextXAlignment.Right})
-local shade=button(body,"",UDim2.fromScale(1,1),function() UI.drawer(false) end,false)
-shade.BackgroundTransparency=.35;shade.ZIndex=29;shade.Visible=false
-local bubble=button(root,"ZS",UDim2.fromOffset(54,54),function() window.Visible=true;UI.Bubble.Visible=false end,true)
-UI.Bubble=bubble;bubble.Name="PremiumOpenButton";bubble.Position=UDim2.fromOffset(16,100);bubble.Visible=false;round(bubble,16)
-local toast=frame(window,UDim2.new(1,-28,0,63),"raised",{Position=UDim2.new(0,14,1,-106),ZIndex=100,Visible=false})
-round(toast,10);outline(toast);UI.surface(toast,"floating")
-label(toast,"Zekio Supreme",11,"accent",{Position=UDim2.fromOffset(12,8),Size=UDim2.new(1,-50,0,16),ZIndex=101,Font=Enum.Font.GothamBold})
-local toastText=label(toast,"",11,"text",{Position=UDim2.fromOffset(12,26),Size=UDim2.new(1,-50,0,30),TextWrapped=true,ZIndex=101,TextYAlignment=Enum.TextYAlignment.Top})
-local toastClose=button(toast,"×",UDim2.fromOffset(28,36),function() toast.Visible=false end,false)
-toastClose.Position=UDim2.new(1,-35,0,10);toastClose.ZIndex=102
-local popupShade=make("TextButton",{Name="PopupDismiss",Text="",Size=UDim2.fromScale(1,1),BackgroundTransparency=1,ZIndex=80,Visible=false},window)
-local popup
-function UI.closePopup()
-    if popup then popup:Destroy();popup=nil end
-    popupShade.Visible=false
-end
-connect(popupShade.MouseButton1Click,UI.closePopup)
-function UI.notify(message)
-    if not alive() then return end
-    if V["ui.notifications"]==false then toast.Visible=false;return end
-    toastText.Text=message;toast.Visible=true
-end
-
-function UI.drawer(open)
-    UI.Drawer=UI.Compact and open or false
-    side.Visible=not UI.Compact or UI.Drawer
-    side.ZIndex=UI.Compact and 40 or 1
-    shade.Visible=UI.Drawer
-end
-local function disconnectPage()
-    if Session.UnmountControls then Session.UnmountControls() end
-    for _,c in ipairs(Session.PageConnections) do c:Disconnect() end
-    Session.PageConnections={};Session.Controls={};Session.SectionButtons={};Session.ActiveSlider=nil
-    UI.closePopup()
-end
-function UI.dropdown(anchor, choices, selected, callback)
-    UI.closePopup();popupShade.Visible=true
-    local factor=math.max(.01,UI.Scale)
-    local w=math.min(math.max(anchor.AbsoluteSize.X/factor,170),UI.Width-24)
-    local h=math.min(#choices*38+12,240,UI.Height-110)
-    local anchorX=(anchor.AbsolutePosition.X-window.AbsolutePosition.X)/factor
-    local anchorY=(anchor.AbsolutePosition.Y-window.AbsolutePosition.Y)/factor
-    local x=math.clamp(anchorX,12,math.max(12,UI.Width-w-12))
-    local y=anchorY+anchor.AbsoluteSize.Y/factor+4
-    if y+h>UI.Height-36 then y=math.max(72,anchorY-h-4) end
-    y=math.clamp(y,8,math.max(8,UI.Height-h-36))
-    popup=frame(window,UDim2.fromOffset(w,h),"card",{Position=UDim2.fromOffset(x,y),ZIndex=81,Name="DropdownPopup"})
-    round(popup,10);outline(popup);UI.surface(popup,"floating")
-    local scroll=make("ScrollingFrame",{Size=UDim2.fromScale(1,1),BackgroundTransparency=1,BorderSizePixel=0,ScrollBarThickness=2,CanvasSize=UDim2.fromOffset(0,#choices*38+12),AutomaticCanvasSize=Enum.AutomaticSize.None,ScrollingDirection=Enum.ScrollingDirection.Y,ClipsDescendants=true,ZIndex=82},popup)
-    padding(scroll,6);stack(scroll,3)
-    for _,entry in ipairs(choices) do
-        local choice=entry
-        local b=button(scroll,choice,UDim2.fromOffset(w-16,35),function() UI.closePopup();callback(choice) end,choice==selected,true)
-        b.ZIndex=83;b.TextXAlignment=Enum.TextXAlignment.Left;padding(b,10)
-    end
-end
--- Measure rendered child heights, then convert once to unscaled UI units.
--- Scroll canvases keep X=0; no descendant is allowed to grow the canvas width.
-function UI.fitStack(container, layout, gap, callback, pageScope)
-    local busy=false
-    local watched=setmetatable({}, {__mode="k"})
-    local resize
-    local function watch(child)
-        if child:IsA("GuiObject") and not watched[child] then
-            watched[child]=true
-            connect(child:GetPropertyChangedSignal("AbsoluteSize"),function() resize() end,pageScope)
-            connect(child:GetPropertyChangedSignal("Visible"),function() resize() end,pageScope)
-        end
-    end
-    resize=function()
-        if busy or not alive() or not container.Parent then return end
-        busy=true
-        local total,count=0,0
-        local _=layout.AbsoluteContentSize
-        for _,child in ipairs(container:GetChildren()) do
-            watch(child)
-            if child:IsA("GuiObject") and child.Visible then
-                total=total+child.AbsoluteSize.Y/math.max(.01,UI.Scale)
-                count=count+1
-            end
-        end
-        callback(math.ceil(total+gap*math.max(0,count-1)))
-        busy=false
-    end
-    connect(container.ChildAdded,function(child) watch(child);resize() end,pageScope)
-    connect(container.ChildRemoved,resize,pageScope)
-    connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"),resize,pageScope)
-    connect(windowScale:GetPropertyChangedSignal("Scale"),resize,pageScope)
-    resize()
-    return resize
-end
-UI.fitStack(nav,navLayout,4,function(height)
-    if nav.Size.Y.Offset~=height then nav.Size=UDim2.fromOffset(146,height) end
-    side.CanvasSize=UDim2.fromOffset(0,height+20)
-end,false)
-
-local function caption(parent, text, height)
-    return label(parent,text,12,"muted",{Size=UDim2.new(1,0,0,height or 30),TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top})
-end
-local function card(parent,titleText)
-    local key=UI.Page..":"..titleText
-    if Session.Sections[key]==nil then Session.Sections[key]=true end
-    local cardFrame=frame(parent,UDim2.new(1,0,0,54),"card",{Name="ContentCard"})
-    round(cardFrame,12);outline(cardFrame)
-    local headerButton=button(cardFrame,"",UDim2.new(1,-28,0,36),nil,false,true)
-    headerButton.Name="SectionToggle_"..key
-    headerButton.Position=UDim2.fromOffset(14,8)
-    headerButton.BackgroundTransparency=1
-    UI.icon(headerButton,UI.Page,0,9,18,"accent")
-    label(headerButton,titleText,13,"text",{Position=UDim2.fromOffset(26,0),Size=UDim2.new(1,-54,1,0),Font=Enum.Font.GothamBold,TextWrapped=true})
-    local arrow=label(headerButton,"−",18,"accent",{Position=UDim2.new(1,-24,0,0),Size=UDim2.fromOffset(24,36),TextXAlignment=Enum.TextXAlignment.Right})
-    local inner=frame(cardFrame,UDim2.new(1,-28,0,0),nil,{Name="CardContent",Position=UDim2.fromOffset(14,50)})
-    local layout=stack(inner,12)
-    local contentHeight=0
-    local function applyState()
-        local open=Session.Sections[key]==true
-        inner.Visible=open
-        arrow.Text=open and "−" or "+"
-        local height=open and (contentHeight+64) or 54
-        if cardFrame.Size.Y.Offset~=height then cardFrame.Size=UDim2.new(1,0,0,height) end
-    end
-    local measure=UI.fitStack(inner,layout,12,function(height)
-        contentHeight=height
-        if inner.Size.Y.Offset~=height then inner.Size=UDim2.new(1,-28,0,height) end
-        applyState()
-    end,true)
-    connect(headerButton.MouseButton1Click,function()
-        if not alive() or not cardFrame.Parent then return end
-        UI.closePopup()
-        Session.Sections[key]=not Session.Sections[key]
-        applyState()
-        if Session.Sections[key] then measure() end
-    end,true)
-    Session.SectionButtons[key]=headerButton
-    applyState()
-    return inner
-end
-
-local function displayRow(parent,left,right)
-    local row=frame(parent,UDim2.new(1,0,0,40),nil)
-    label(row,left,12,"muted",{Size=UDim2.new(.45,-6,1,0),TextWrapped=true})
-    label(row,right,12,"text",{Position=UDim2.new(.45,6,0,0),Size=UDim2.new(.55,-6,1,0),TextWrapped=true,TextXAlignment=Enum.TextXAlignment.Right})
-end
--- Native premium controls keep their models alive while pages are unmounted.
--- The gameplay engine registers its real callbacks through this interface.
-Session.EngineReady=false
-Session.EngineControls={}
-Session.Mounted={}
-Session.RegistrationErrors={}
-local route={Farm="farm",Farmer="farmer",Pabrik="pabrik",["Dirt Farm"]="dirt",["Clear World"]="clear",Splice="splice",
-    ["Titik Drop"]="drop",["Titik Take"]="take",Growscan="growscan",Tas="inventory",Vending="vending",["Auto Chat"]="chat",Bonus="bonus",
-    Penjaga="security",Pengaturan="settings",Statistik="stats",Koneksi="connection",Discord="discord",Title="title"}
-local function copyValue(v)
-    return type(v)=="table" and table.clone(v) or v
-end
-local function sameValue(a,b)
-    if type(a)~="table" or type(b)~="table" then return a==b end
-    if #a~=#b then return false end
-    for i,v in ipairs(a) do if v~=b[i] then return false end end
-    return true
-end
-local function paint(model)
-    local bind=model.Bind
-    if bind and bind.root and bind.root.Parent and alive() then bind.update() end
-end
-local function invoke(model,...)
-    if not alive() then return false end
-    if not model.Builtin and not Session.EngineReady then UI.notify("Data game masih dimuat. Lihat Ringkasan.");return false end
-    if type(model.Callback)~="function" then return true end
-    local args=table.pack(...)
-    local ok,err=xpcall(function() model.Callback(table.unpack(args,1,args.n)) end,function(e) return tostring(e) end)
-    if not ok then UI.notify(model.Title..": "..tostring(err):sub(1,360));warn("[Zekio Premium] "..tostring(err)) end
-    return ok
-end
-local Methods={}
-function Methods:Set(v)
-    if self.Kind=="Toggle" then v=v==true
-    elseif self.Kind=="Input" then v=tostring(v or "")
-    elseif self.Kind=="Slider" then
-        v=tonumber(v);if not v then return end
-        v=math.clamp(self.Min+math.floor((v-self.Min)/self.Step+.5)*self.Step,self.Min,self.Max)
-    elseif self.Kind=="Dropdown" and self.Multi then
-        v=type(v)=="table" and table.clone(v) or (v~=nil and {v} or {})
-    end
-    local previous=self.Value
-    self.Value=copyValue(v);self.Draft=nil;paint(self)
-    if not sameValue(previous,v) then
-        if not invoke(self,copyValue(v)) and self.Kind=="Toggle" and self.Value==v then self.Value=previous;paint(self) end
-    end
-    return self
-end
-function Methods:Select(v) return self:Set(v) end
-function Methods:Refresh(values)
-    self.Choices=type(values)=="table" and table.clone(values) or {}
-    paint(self)
-    if Session.PopupModel==self and UI.PopupRefresh then UI.PopupRefresh() end
-    return self
-end
-function Methods:SetDesc(text) self.Desc=tostring(text or "");paint(self);return self end
-function Methods:SetTitle(text) self.Title=tostring(text or "");paint(self);return self end
-function Methods:Fire()
-    if self.Busy then return end
-    self.Busy=true;paint(self)
-    task.spawn(function() invoke(self);self.Busy=false;paint(self) end)
-end
-local Containers={}
-local function register(container,kind,cfg)
-    cfg=cfg or {}
-    local model=setmetatable({Kind=kind,Title=tostring(cfg.Title or ""),Desc=tostring(cfg.Desc or ""),
-        Callback=cfg.Callback,Value=copyValue(cfg.Value),Choices=table.clone(cfg.Values or {}),Multi=cfg.Multi==true,
-        Placeholder=cfg.Placeholder or "",Builtin=container.Builtin,Page=container.Page}, {__index=Methods})
-    if kind=="Toggle" then model.Value=cfg.Value==true end
-    if kind=="Input" then model.Value=tostring(cfg.Value or "") end
-    if kind=="Dropdown" and model.Multi then model.Value=type(cfg.Value)=="table" and table.clone(cfg.Value) or (cfg.Value~=nil and {cfg.Value} or {}) end
-    if kind=="Slider" then
-        local v=type(cfg.Value)=="table" and cfg.Value or {}
-        model.Min,model.Max=tonumber(v.Min) or 0,tonumber(v.Max) or 100
-        model.Step=math.max(.001,tonumber(cfg.Step) or 1)
-        model.Value=math.clamp(tonumber(v.Default) or model.Min,model.Min,model.Max)
-    end
-    model.Id=container.Page..":"..tostring(#Session.EngineControls+1)
-    container.Nodes[#container.Nodes+1]=model
-    Session.EngineControls[#Session.EngineControls+1]=model
-    return model
-end
-for _,kind in ipairs({"Paragraph","Button","Toggle","Input","Dropdown","Slider"}) do
-    local controlKind=kind
-    Containers[kind]=function(self,cfg) return register(self,controlKind,cfg) end
-end
-function Containers:Section(cfg)
-    cfg=cfg or {}
-    local node={Kind="Section",Title=tostring(cfg.Title or "Pengaturan"),Nodes={},Page=self.Page,Builtin=self.Builtin}
-    self.Nodes[#self.Nodes+1]=node
-    local key=self.Page..":"..node.Title
-    if Session.Sections[key]==nil then Session.Sections[key]=cfg.Opened~=false end
-    return setmetatable(node,{__index=Containers})
-end
-function Session.CreateTab(titleText)
-    local id=assert(route[titleText],"Menu engine belum dipetakan: "..tostring(titleText))
-    local page=assert(PAGES[id],"Halaman tidak tersedia: "..id)
-    page.Loaded=true
-    if not page.Container then page.Container=setmetatable({Page=id,Nodes=page.nodes},{__index=Containers}) end
-    return page.Container
-end
-local function builtin(id)
-    return setmetatable({Page=id,Nodes=PAGES[id].nodes,Builtin=true},{__index=Containers})
-end
-function Session.CommitInputs()
-    for _,model in ipairs(Session.Mounted) do
-        if model.Kind=="Input" and model.Draft~=nil then model:Set(model.Draft) end
-    end
-end
-function Session.UnmountControls()
-    Session.CommitInputs()
-    for _,model in ipairs(Session.Mounted) do model.Bind=nil;model.PaintValue=nil end
-    Session.Mounted={}
-end
-
-local originalClosePopup=UI.closePopup
-function UI.closePopup()
-    for _,c in ipairs(UI.PopupConnections or {}) do c:Disconnect() end
-    for _,c in ipairs(UI.PopupRows or {}) do c:Disconnect() end
-    UI.PopupConnections={};UI.PopupRows={};UI.PopupRefresh=nil;Session.PopupModel=nil
-    originalClosePopup()
-end
-function UI.selectPopup(anchor,model)
-    UI.closePopup();popupShade.Visible=true;Session.PopupModel=model
-    local factor=math.max(.01,UI.Scale)
-    local w=math.min(math.max(anchor.AbsoluteSize.X/factor,220),UI.Width-24)
-    local h=math.min(290,UI.Height-112)
-    local x=math.clamp((anchor.AbsolutePosition.X-window.AbsolutePosition.X)/factor,12,math.max(12,UI.Width-w-12))
-    local ay=(anchor.AbsolutePosition.Y-window.AbsolutePosition.Y)/factor
-    local y=ay+anchor.AbsoluteSize.Y/factor+4
-    if y+h>UI.Height-36 then y=math.max(72,ay-h-4) end
-    y=math.clamp(y,8,math.max(8,UI.Height-h-36))
-    popup=frame(window,UDim2.fromOffset(w,h),"card",{Name="DropdownPopup",Position=UDim2.fromOffset(x,y),ZIndex=81})
-    round(popup,10);outline(popup);UI.surface(popup,"floating")
-    label(popup,model.Multi and "Pilih beberapa item" or "Pilih item",11,"accent",{Position=UDim2.fromOffset(10,7),Size=UDim2.new(1,-78,0,20),ZIndex=82})
-    local done=button(popup,"Selesai",UDim2.fromOffset(64,26),nil,false)
-    done.Position=UDim2.new(1,-72,0,5);done.ZIndex=83
-    UI.PopupConnections[#UI.PopupConnections+1]=done.MouseButton1Click:Connect(UI.closePopup)
-    local search=make("TextBox",{Name="DropdownSearch",Text="",PlaceholderText="Cari nama atau ID…",ClearTextOnFocus=false,TextSize=12,
-        Font=Enum.Font.Gotham,TextXAlignment=Enum.TextXAlignment.Left,Size=UDim2.new(1,-20,0,32),Position=UDim2.fromOffset(10,37),BorderSizePixel=0,ZIndex=82},popup)
-    UI.surface(search,"control");UI.tint(search,"BackgroundColor3","input");UI.tint(search,"TextColor3","text");UI.tint(search,"PlaceholderColor3","muted");round(search,7);padding(search,8)
-    local scroll=make("ScrollingFrame",{Name="DropdownChoices",BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(8,77),Size=UDim2.new(1,-16,1,-100),
-        ScrollBarThickness=3,CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.None,ScrollingDirection=Enum.ScrollingDirection.Y,ClipsDescendants=true,ZIndex=82},popup)
-    UI.tint(scroll,"ScrollBarImageColor3","accent")
-    local limitText=label(popup,"",10,"muted",{Position=UDim2.new(0,10,1,-20),Size=UDim2.new(1,-20,0,16),ZIndex=82})
-    local function render()
-        if not popup or not scroll.Parent then return end
-        for _,c in ipairs(UI.PopupRows) do c:Disconnect() end
-        UI.PopupRows={}
-        for _,child in ipairs(scroll:GetChildren()) do child:Destroy() end
-        local query=string.lower(search.Text or "")
-        local matches,shown=0,0
-        for _,raw in ipairs(model.Choices) do
-            local entry=raw
-            if query=="" or string.find(string.lower(tostring(entry)),query,1,true) then
-                matches+=1
-                if shown<160 then
-                    local chosen=model.Multi and table.find(model.Value or {},entry)~=nil or (not model.Multi and model.Value==entry)
-                    local b=button(scroll,(chosen and "✓  " or "")..tostring(entry),UDim2.fromOffset(w-34,34),nil,chosen)
-                    b.Name="DropdownChoice";b.TextWrapped=true;b.Position=UDim2.fromOffset(2,shown*38);b.ZIndex=83
-                    UI.PopupRows[#UI.PopupRows+1]=b.MouseButton1Click:Connect(function()
-                        if not alive() then return end
-                        if model.Multi then
-                            local values=table.clone(model.Value or {})
-                            local at=table.find(values,entry)
-                            if at then table.remove(values,at) else values[#values+1]=entry end
-                            model:Select(values);render()
-                        else model:Select(entry);UI.closePopup() end
-                    end)
-                    shown+=1
-                end
-            end
-        end
-        scroll.CanvasSize=UDim2.fromOffset(0,shown*38)
-        limitText.Text=matches>shown and ("Tampil "..shown.." dari "..matches.."; persempit pencarian") or (tostring(matches).." pilihan")
-    end
-    UI.PopupRefresh=render
-    UI.PopupConnections[#UI.PopupConnections+1]=search:GetPropertyChangedSignal("Text"):Connect(function() scroll.CanvasPosition=Vector2.new();render() end)
-    render()
-end
-
-function UI.renderModel(parent,model)
-    if model.Kind=="Section" then
-        local inner=card(parent,model.Title)
-        for _,child in ipairs(model.Nodes) do UI.renderModel(inner,child) end
-        return
-    end
-    local wrap,texts,titleLabel,descLabel,widget
-    if model.Kind=="Paragraph" then
-        wrap=card(parent,model.Title)
-        descLabel=label(wrap,model.Desc,12,"muted",{Size=UDim2.new(1,0,0,18),AutomaticSize=Enum.AutomaticSize.Y,TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top})
-    else
-        wrap=frame(parent,UDim2.new(1,0,0,54),nil,{Name="Control_"..model.Id})
-        texts=frame(wrap,UDim2.new(1,model.Kind=="Toggle" and -58 or 0,0,0),nil)
-        local textLayout=stack(texts,5)
-        titleLabel=label(texts,model.Title,12,"text",{Size=UDim2.new(1,0,0,18),AutomaticSize=Enum.AutomaticSize.Y,TextWrapped=true,Font=Enum.Font.GothamBold})
-        descLabel=label(texts,model.Desc,11,"muted",{Size=UDim2.new(1,0,0,15),AutomaticSize=Enum.AutomaticSize.Y,TextWrapped=true,Visible=model.Desc~="",TextYAlignment=Enum.TextYAlignment.Top})
-        UI.fitStack(texts,textLayout,5,function(h)
-            texts.Size=UDim2.new(1,model.Kind=="Toggle" and -58 or 0,0,h)
-            local extra=(model.Kind=="Toggle") and 12 or 54
-            local minimum=model.Kind=="Toggle" and 52 or (model.Kind=="Button" and 54 or 72)
-            wrap.Size=UDim2.new(1,0,0,math.max(minimum,h+extra))
-            if widget and model.Kind~="Toggle" then widget.Position=UDim2.fromOffset(0,h+8) end
-        end,true)
-        if model.Kind=="Toggle" then
-            widget=make("TextButton",{Text="",Name="ToggleHit",BackgroundTransparency=1,Size=UDim2.fromScale(1,1),AutoButtonColor=false,ZIndex=4},wrap)
-            local switch=frame(wrap,UDim2.fromOffset(38,22),"line",{Position=UDim2.new(1,-42,0,12),ZIndex=3});round(switch,20)
-            local knob=frame(switch,UDim2.fromOffset(16,16),"card",{Position=UDim2.fromOffset(3,3),ZIndex=3});round(knob,12)
-            model.PaintValue=function()
-                UI.tint(switch,"BackgroundColor3",model.Value and "accent" or "line")
-                UI.tint(knob,"BackgroundColor3",model.Value and "onAccent" or "card")
-                knob.Position=UDim2.fromOffset(model.Value and 19 or 3,3)
-            end
-            connect(widget.MouseButton1Click,function() task.spawn(function() model:Set(not model.Value) end) end,true)
-        elseif model.Kind=="Input" then
-            widget=make("TextBox",{Text=tostring(model.Value or ""),PlaceholderText=model.Placeholder,ClearTextOnFocus=false,Font=Enum.Font.Gotham,TextSize=12,
-                TextXAlignment=Enum.TextXAlignment.Left,BorderSizePixel=0,Size=UDim2.new(1,0,0,40)},wrap)
-            UI.surface(widget,"control");UI.tint(widget,"BackgroundColor3","input");UI.tint(widget,"TextColor3","text");UI.tint(widget,"PlaceholderColor3","muted");round(widget,8);outline(widget);padding(widget,10)
-            connect(widget:GetPropertyChangedSignal("Text"),function() model.Draft=widget.Text end,true)
-            connect(widget.FocusLost,function() model:Set(widget.Text) end,true)
-            model.PaintValue=function() if model.Draft==nil and widget.Text~=model.Value then widget.Text=tostring(model.Value or "") end end
-        elseif model.Kind=="Slider" then
-            widget=frame(wrap,UDim2.new(1,0,0,40),nil)
-            local track=frame(widget,UDim2.new(1,-65,0,5),"line",{Position=UDim2.fromOffset(0,18)});round(track,4)
-            local fill=frame(track,UDim2.new(0,0,1,0),"accent");round(fill,4)
-            local knob=frame(track,UDim2.fromOffset(15,15),"accent",{AnchorPoint=Vector2.new(.5,.5),Position=UDim2.new(0,0,.5,0)});round(knob,10)
-            local number=label(widget,"",11,"accent",{Position=UDim2.new(1,-58,0,8),Size=UDim2.fromOffset(58,24),TextXAlignment=Enum.TextXAlignment.Right})
-            local hit=make("TextButton",{Text="",BackgroundTransparency=1,AutoButtonColor=false,Size=UDim2.new(1,-65,1,0),ZIndex=4},widget)
-            model.PaintValue=function()
-                local ratio=(model.Value-model.Min)/math.max(.001,model.Max-model.Min)
-                fill.Size=UDim2.new(ratio,0,1,0);knob.Position=UDim2.new(ratio,0,.5,0)
-                number.Text=tostring(math.floor(model.Value*1000+.5)/1000)
-            end
-            local function update(x)
-                local ratio=math.clamp((x-track.AbsolutePosition.X)/math.max(1,track.AbsoluteSize.X),0,1)
-                model:Set(model.Min+ratio*(model.Max-model.Min))
-            end
-            connect(hit.InputBegan,function(input)
-                if input.UserInputType==Enum.UserInputType.Touch or input.UserInputType==Enum.UserInputType.MouseButton1 then
-                    Session.Drag=nil;Session.ActiveSlider={input=input,update=update};update(input.Position.X)
-                end
-            end,true)
-        else
-            widget=button(wrap,"",UDim2.new(1,0,0,40),nil,model.Kind=="Button",true)
-            widget.TextWrapped=true
-            if model.Kind=="Dropdown" then
-                model.PaintValue=function()
-                    local text=type(model.Value)=="table" and (#model.Value>0 and table.concat(model.Value,", ") or "Tanpa filter") or tostring(model.Value or "Pilih item")
-                    widget.Text=(#text>85 and text:sub(1,82).."…" or text).."  ▾"
-                end
-                connect(widget.MouseButton1Click,function() UI.selectPopup(widget,model) end,true)
-            else
-                model.PaintValue=function() widget.Text=model.Busy and "Memproses…" or model.Title end
-                titleLabel.Visible=false
-                connect(widget.MouseButton1Click,function() model:Fire() end,true)
-            end
-        end
-        if widget and model.Kind~="Toggle" then widget.Position=UDim2.fromOffset(0,texts.Size.Y.Offset+8) end
-    end
-    model.Bind={root=wrap,widget=widget,update=function()
-        if titleLabel then titleLabel.Text=model.Title end
-        if descLabel then descLabel.Text=model.Desc:sub(1,24000);descLabel.Visible=model.Kind=="Paragraph" or model.Desc~="" end
-        if model.PaintValue then model.PaintValue() end
-    end}
-    Session.Mounted[#Session.Mounted+1]=model
-    Session.Controls[model.Id]=widget or descLabel
-    paint(model)
-end
-
-local overview=builtin("overview")
-local bootModel=overview:Paragraph({Title="Status sesi",Desc="Menyiapkan data Growblox…"})
-local activityModel=overview:Paragraph({Title="Aktivitas",Desc="Menunggu koneksi ke world…"})
-function Session.UpdateSummary(text) activityModel:SetDesc(text) end
-local quick=overview:Section({Title="Akses cepat",Opened=true})
-for _,id in ipairs({"farmer","pabrik","dirt","clear"}) do
-    local target=id
-    quick:Button({Title=PAGES[id].title,Callback=function() UI.show(target,"farming") end})
-end
-function Session.SetBootStatus(text) bootModel:SetDesc(tostring(text)) end
-function Session.SetEngineReady()
-    Session.EngineReady=true
-    local count=0
-    for _,m in ipairs(Session.EngineControls) do if not m.Builtin then count+=1 end end
-    local summary=#Session.RegistrationErrors==0 and "Menu siap" or ("Menu dimuat; "..#Session.RegistrationErrors.." bagian gagal dibuat")
-    local connection = Session.ConnectionError and ("\nKoneksi gagal: "..Session.ConnectionError)
-        or "\nPeriksa tab Koneksi bila data game belum terbaca."
-    bootModel:SetDesc(summary.." • "..count.." kontrol tersedia"..connection.."\nLisensi key belum dikonfigurasi.")
-    UI.show(UI.Page)
-end
-function Session.RecordRegistrationError(message)
-    Session.RegistrationErrors[#Session.RegistrationErrors+1]=tostring(message)
-    warn("[Zekio Premium UI] "..tostring(message))
-end
-local appearance=builtin("settings"):Section({Title="Tampilan premium",Opened=true})
-local themeControl=appearance:Dropdown({Title="Tema UI",Values={"Gelap","Terang"},Value="Gelap",Callback=function(v) V["ui.theme"]=v;UI.theme(v) end})
-local scaleControl=appearance:Slider({Title="Ukuran UI (%)",Value={Min=70,Max=100,Default=value("ui.scale",100)},Step=5,Callback=function(v) V["ui.scale"]=v;UI.layout() end})
-local transparencyControl=appearance:Slider({Title="Transparansi UI (%)",Desc="Latar panel saja; tulisan dan ikon tetap jelas",Value={Min=0,Max=40,Default=value("ui.transparency",18)},Step=1,Callback=UI.setTransparency})
-local noticeControl=appearance:Toggle({Title="Notifikasi UI",Value=true,Callback=function(v) V["ui.notifications"]=v;if not v then toast.Visible=false end end})
-function Session.ApplyAppearance()
-    -- Apply the requested size once when upgrading a saved P6 configuration.
-    if V["ui.layoutRevision"]~=7 then
-        V["ui.layoutRevision"]=7;V["ui.scale"]=100
-        if V["ui.transparency"]==nil then V["ui.transparency"]=18 end
-    end
-    local theme=COLORS[V["ui.theme"]] and V["ui.theme"] or "Gelap"
-    local scale=math.clamp(tonumber(V["ui.scale"]) or 100,70,100)
-    V["ui.theme"],V["ui.scale"]=theme,scale
-    themeControl:Select(theme);scaleControl:Set(scale);noticeControl:Set(V["ui.notifications"]~=false)
-    transparencyControl:Set(math.clamp(tonumber(V["ui.transparency"]) or 18,0,40))
-    UI.setTransparency(V["ui.transparency"])
-    UI.theme(theme);UI.layout()
-end
-local account=builtin("key")
-account:Paragraph({Title="Akun",Desc=tostring(player.DisplayName or player.Name or "Pemain").."\nUsername: "..tostring(player.Name or "—").."\nUser ID: "..tostring(player.UserId or "—")})
-account:Paragraph({Title="Lisensi key",Desc="Sistem key belum dikonfigurasi. Build ini belum membatasi akses dengan key."})
-builtin("updates"):Paragraph({Title="Premium P10",Desc="Utilitas: title OF LEGEND dengan nama hijau dan ikon emas (lokal).\nUkuran panel mengikuti UI lama dan latar sedikit transparan.\nFungsi versi utama r29 dihubungkan ke UI premium.\nFarm, Farmer, Pabrik, Dirt Farm, Clear World, collect dan drop seed.\nSplice, Vending, Tas, Growscan, Auto Chat, Bonus, Penjaga, konfigurasi, reconnect dan notifikasi Discord.\nMenu Teleport ID Door dihapus."})
-
-Session.EngineUI={}
-function Session.EngineUI:CreateWindow()
-    return {Open=function() window.Visible=true;bubble.Visible=false end,EditOpenButton=function() end,
-        Destroy=function() if not Session.Closed then Session.Cleanup() end end}
-end
-function Session.EngineUI:Notify(cfg) UI.notify(tostring(cfg.Title or "Zekio Supreme")..": "..tostring(cfg.Content or "")) end
-function Session.AttachGrid(grid)
-    local restore=false
-    grid.DisplayOrder=gui.DisplayOrder+1
-    connect(grid:GetPropertyChangedSignal("Enabled"),function()
-        if not alive() then return end
-        if grid.Enabled then
-            restore=window.Visible;window.Visible=false;bubble.Visible=true
-        elseif restore then
-            restore=false;window.Visible=true;bubble.Visible=false
-        end
-    end)
-end
-
-
-local pageRoot
-function UI.navigation()
-    for _,child in ipairs(nav:GetChildren()) do if not child:IsA("UIListLayout") then child:Destroy() end end
-    for _,c in ipairs(UI.NavConnections or {}) do c:Disconnect() end
-    UI.NavConnections={}
-    local function navButton(text,id,groupId)
-        local b=button(nav,text,UDim2.new(1,0,0,37),nil,UI.Page==id,false)
-        b.Name="Nav_"..id
-        UI.menuLabel(b,PAGES[id].title,id,37,UI.Page==id,false,id=="overview")
-        UI.NavConnections[#UI.NavConnections+1]=b.MouseButton1Click:Connect(function() if alive() then UI.show(id,groupId) end end)
-    end
-    navButton("Ringkasan","overview")
-    for _,g in ipairs(GROUPS) do
-        local section=g
-        local expanded=UI.Group==g.id
-        local b=button(nav,g.title.."   "..(expanded and "−" or "+"),UDim2.new(1,0,0,39),nil,false,false)
-        b.Name="NavGroup_"..g.id
-        UI.menuLabel(b,g.title,g.id,39,false,true,true)
-        label(b,expanded and "−" or "+",16,"accent",{Name="GroupArrow",Position=UDim2.new(1,-22,0,0),Size=UDim2.fromOffset(12,39),TextXAlignment=Enum.TextXAlignment.Right,Active=false})
-        UI.NavConnections[#UI.NavConnections+1]=b.MouseButton1Click:Connect(function()
-            if not alive() then return end
-            if UI.Group==section.id then
-                UI.Group=nil
-            else
-                UI.Group=section.id
-            end
-            UI.navigation()
-        end)
-        if expanded then for _,id in ipairs(g.pages) do navButton("  "..PAGES[id].title,id,g.id) end end
-    end
-    label(nav,"PREMIUM  •  P10",11,"muted",{Size=UDim2.new(1,0,0,34)})
-end
-function UI.show(id,groupId)
-    if not alive() or not PAGES[id] then return end
-    UI.Page=id
-    if groupId then UI.Group=groupId else for _,g in ipairs(GROUPS) do if table.find(g.pages,id) then UI.Group=g.id end end end
-    disconnectPage()
-    if pageRoot then pageRoot:Destroy() end
-    pageRoot=frame(content,UDim2.fromOffset(UI.PageWidth or 509,0),nil,{Position=UDim2.fromOffset(16,16),Name="Page_"..id})
-    local pageLayout=stack(pageRoot,14)
-    UI.fitStack(pageRoot,pageLayout,14,function(height)
-        local width=UI.PageWidth or 509
-        if pageRoot.Size.Y.Offset~=height or pageRoot.Size.X.Offset~=width then pageRoot.Size=UDim2.fromOffset(width,height) end
-        content.CanvasSize=UDim2.fromOffset(0,height+32)
-    end,true)
-    local page=PAGES[id]
-    local heading=frame(pageRoot,UDim2.new(1,0,0,66),nil,{AutomaticSize=Enum.AutomaticSize.Y})
-    local badge=frame(heading,UDim2.fromOffset(40,40),"soft",{Name="PageIconBadge",Position=UDim2.fromOffset(0,2),Active=false})
-    round(badge,11)
-    UI.icon(badge,id,8,8,24,"accent")
-    label(heading,page.title,21,"text",{Position=UDim2.fromOffset(52,0),Size=UDim2.new(1,-52,0,28),Font=Enum.Font.GothamBold})
-    label(heading,page.subtitle,12,"muted",{Position=UDim2.fromOffset(52,35),Size=UDim2.new(1,-52,0,0),AutomaticSize=Enum.AutomaticSize.Y,TextWrapped=true,TextYAlignment=Enum.TextYAlignment.Top})
-    if #page.nodes==0 then
-        local pending=card(pageRoot,"Memuat fitur")
-        label(pending,"Menunggu data game dan kontrol fitur…",12,"muted",{Size=UDim2.new(1,0,0,36),TextWrapped=true})
-    else
-        for _,node in ipairs(page.nodes) do UI.renderModel(pageRoot,node) end
-    end
-    content.CanvasPosition=Vector2.new(0,0)
-    UI.navigation();UI.drawer(false);UI.theme(UI.Theme)
-    Session.CurrentPage=id
-end
-Session.ShowPage=function(id) UI.show(id) end
-function UI.layout()
-    if not alive() then return end
-    UI.closePopup()
-    local viewport=root.AbsoluteSize
-    local vw=viewport.X>0 and viewport.X or 800
-    local vh=viewport.Y>0 and viewport.Y or 600
-    local portrait=vh>vw
-    UI.Compact=portrait or vw<620
-    local w=portrait and math.min(380,math.max(260,vw-32)) or 640
-    local h=portrait and 500 or 380
-    local fit=math.min(1,math.max(1,vw-32)/w,math.max(1,vh-32)/h)
-    local zoom=math.clamp(tonumber(value("ui.scale",100)) or 100,70,100)/100
-    UI.Scale,UI.Width,UI.Height=math.max(.01,fit*zoom),w,h
-    local renderedW,renderedH=w*UI.Scale,h*UI.Scale
-    local first=not UI.Positioned
-    local x=first and (vw-renderedW)/2 or host.Position.X.Offset
-    local y=first and (vh-renderedH)/2 or host.Position.Y.Offset
-    host.Size=UDim2.fromOffset(renderedW,renderedH)
-    host.Position=UDim2.fromOffset(math.clamp(x,8,math.max(8,vw-renderedW-8)),math.clamp(y,8,math.max(8,vh-renderedH-8)))
-    window.Size=UDim2.fromOffset(w,h)
-    windowScale.Scale=UI.Scale
-    UI.Positioned=true
-    side.Size=UDim2.new(0,170,1,0);sideLine.Visible=not UI.Compact
-    content.Position=UDim2.fromOffset(UI.Compact and 0 or 171,0)
-    content.Size=UDim2.new(1,UI.Compact and 0 or -171,1,0)
-    UI.PageWidth=math.max(100,w-(UI.Compact and 0 or 171)-40)
-    if pageRoot then pageRoot.Size=UDim2.fromOffset(UI.PageWidth,pageRoot.Size.Y.Offset) end
-    menuButton.Visible=UI.Compact;logo.Visible=not UI.Compact
-    title.Position=UDim2.fromOffset(UI.Compact and 54 or 65,13)
-    title.Size=UDim2.new(1,UI.Compact and -151 or -170,0,23)
-    title.TextSize=UI.Compact and 14 or 17
-    edition.Position=UDim2.fromOffset(UI.Compact and 54 or 65,38)
-    edition.Text=UI.Compact and "PREMIUM" or "PREMIUM  •  GROWBLOX"
-    dragArea.Position=UDim2.fromOffset(54,0);dragArea.Size=UDim2.new(1,-148,1,0)
-    footerText.Text=UI.Compact and "Zekio Supreme Premium" or "Zekio Supreme Premium • Growblox"
-    UI.drawer(false)
-    Session.Layout={Width=w,Height=h,Scale=UI.Scale,RenderedWidth=renderedW,RenderedHeight=renderedH,ViewportWidth=vw,ViewportHeight=vh,PageWidth=UI.PageWidth}
-end
-
-connect(root:GetPropertyChangedSignal("AbsoluteSize"),UI.layout)
-connect(content:GetPropertyChangedSignal("CanvasPosition"),UI.closePopup)
-connect(dragArea.InputBegan,function(input)
-    if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-        UI.closePopup();Session.ActiveSlider=nil
-        Session.Drag={input=input,x=input.Position.X,y=input.Position.Y,startX=host.Position.X.Offset,startY=host.Position.Y.Offset}
-    end
-end)
-connect(Input.InputChanged,function(input)
-    if not alive() then return end
-    local slider=Session.ActiveSlider
-    if slider and (input==slider.input or input.UserInputType==Enum.UserInputType.MouseMovement) then slider.update(input.Position.X);return end
-    local drag=Session.Drag
-    if drag and (input==drag.input or input.UserInputType==Enum.UserInputType.MouseMovement) then
-        local vp=root.AbsoluteSize
-        host.Position=UDim2.fromOffset(math.clamp(drag.startX+input.Position.X-drag.x,8,math.max(8,vp.X-host.AbsoluteSize.X-8)),math.clamp(drag.startY+input.Position.Y-drag.y,8,math.max(8,vp.Y-host.AbsoluteSize.Y-8)))
-    end
-end)
-connect(Input.InputEnded,function(input)
-    if Session.ActiveSlider and (input==Session.ActiveSlider.input or input.UserInputType==Enum.UserInputType.MouseButton1) then Session.ActiveSlider=nil end
-    if Session.Drag and (input==Session.Drag.input or input.UserInputType==Enum.UserInputType.MouseButton1) then Session.Drag=nil end
-end)
-connect(Input.WindowFocusReleased,function() Session.ActiveSlider=nil;Session.Drag=nil;UI.closePopup() end)
-function Session.Cleanup()
-    if Session.Closed then return end
-    Session.CommitInputs()
-    Session.Closed=true;Session.ActiveSlider=nil;Session.Drag=nil
-    UI.closePopup()
-    if Session.EngineCleanup then pcall(Session.EngineCleanup) end
-    for _,model in ipairs(Session.EngineControls) do model.Bind=nil;model.PaintValue=nil end
-    for _,c in ipairs(Session.PageConnections) do pcall(function() c:Disconnect() end) end
-    for _,c in ipairs(UI.NavConnections or {}) do pcall(function() c:Disconnect() end) end
-    for _,c in ipairs(Session.Connections) do pcall(function() c:Disconnect() end) end
-    gui:Destroy()
-    if G.__ZekioPremiumUI==Session then G.__ZekioPremiumUI=nil end
-end
-UI.layout();UI.show("overview")
-
-Session.LoaderURL="https://raw.githubusercontent.com/billskyy-hue/billskyyy/main/zekio_supreme_premium_ui.lua?v=premium-p10"
-return Session
-
-end)()
-end, function(message)
-    if debug and type(debug.traceback) == "function" then return debug.traceback(tostring(message), 2) end
-    return tostring(message)
-end)
-if not uiOk then
-    local partial = Boot.G.__ZekioPremiumUI
-    if type(partial) == "table" then
-        for _, c in ipairs(partial.PageConnections or {}) do pcall(function() c:Disconnect() end) end
-        for _, c in ipairs(partial.Connections or {}) do pcall(function() c:Disconnect() end) end
-        if partial.Gui then pcall(function() partial.Gui:Destroy() end) end
-        partial.Closed = true
-    end
-    Boot.G.__ZekioPremiumUI = nil
-    Boot.Fail(uiError)
-    return
-end
-Boot.Close()
-
--- PREMIUM_ENGINE_BEGIN
-task.spawn(function()
-if Premium.Closed then return end
-
-local G = Boot.G
-for _, key in ipairs({ "__ZekioSupremePremiumEngine" }) do -- tutup hanya sesi tes sebelumnya
-    local previous = G[key]
-    if type(previous) == "table" and type(rawget(previous, "Cleanup")) == "function" then
-        pcall(rawget(previous, "Cleanup"))
-    end
+local G = (getgenv and getgenv()) or _G
+for _, key in ipairs({ "__ZekioSupremeTest" }) do -- tutup hanya sesi tes sebelumnya
+    if G[key] and G[key].Cleanup then pcall(G[key].Cleanup) end
     G[key] = nil
 end
 local Session = {}
-G.__ZekioSupremePremiumEngine = Session
+G.__ZekioSupremeTest = Session
 local function alive()
-    return G.__ZekioSupremePremiumEngine == Session and not Session.Failed and not Session.Closed and not Premium.Closed
+    return G.__ZekioSupremeTest == Session and not Session.Failed
 end
 
--- Startup stays inside the native premium dashboard, without a test console.
-function Session.GuiParent(fallback) return Premium.Gui.Parent or fallback end
-function Session.Report(message) pcall(Premium.SetBootStatus, tostring(message)) end
-function Session.CloseBoot() end
-function Session.ResetPartial()
-    if Session.RestoreNames then pcall(Session.RestoreNames) end
-    if Session.UnbindInput then pcall(Session.UnbindInput) end
-    for _,c in ipairs(Session.StartupConnections or {}) do pcall(function() c:Disconnect() end) end
-    for _,g in ipairs(Session.StartupGuis or {}) do pcall(function() g:Destroy() end) end
-end
-function Session.FailStartup(message)
-    Session.Failed=true;Premium.EngineReady=false;Session.ResetPartial()
-    Session.Report("Gagal memuat data game: "..tostring(message):sub(1,1200).."\nMasuk world, lalu jalankan ulang script.")
-end
-Session.Cleanup=function() Session.Closed=true;Session.ResetPartial() end
-Premium.EngineCleanup=function()
-    if Session.Cleanup then pcall(Session.Cleanup) end
-    if G.__ZekioSupremePremiumEngine==Session then G.__ZekioSupremePremiumEngine=nil end
-end
-Session.Report("Memuat modul Growblox…")
+-- Panel ini dibuat sebelum modul game / WindUI. Kegagalan startup tetap
+-- terlihat meskipun jendela utama belum berhasil dibuat.
+do (function()
+    local gui, label
+    local stage, stageAt = "Memulai TEST r29", os.clock()
+    function Session.GuiParent(fallback)
+        if not fallback then
+            local p = game:GetService("Players").LocalPlayer
+            fallback = p and (p:FindFirstChildOfClass("PlayerGui") or p:FindFirstChild("PlayerGui"))
+        end
+        local root = fallback
+        if type(gethui) == "function" then
+            local ok, value = pcall(gethui)
+            if ok and value then root = value end
+        end
+        if root then
+            local probe = Instance.new("ScreenGui")
+            local ok = pcall(function() probe.Parent = root end)
+            pcall(function() probe:Destroy() end)
+            if ok then return root end
+        end
+        assert(fallback, "PlayerGui belum tersedia; tunggu game selesai masuk")
+        return fallback
+    end
+    local function draw(message)
+        if not label then
+            pcall(function()
+                gui = Instance.new("ScreenGui")
+                gui.Name, gui.ResetOnSpawn, gui.IgnoreGuiInset = "ZekioTestStartup", false, true
+                gui.DisplayOrder = 2000000
+                gui.Parent = Session.GuiParent()
+                local frame = Instance.new("Frame")
+                frame.AnchorPoint, frame.Position = Vector2.new(0.5, 1), UDim2.new(0.5, 0, 0.97, 0)
+                frame.Size, frame.BackgroundColor3 = UDim2.new(0.9, 0, 0, 154), Color3.fromRGB(20, 22, 29)
+                frame.Parent = gui
+                label = Instance.new("TextLabel")
+                label.Position, label.Size = UDim2.new(0, 10, 0, 8), UDim2.new(1, -42, 1, -16)
+                label.BackgroundTransparency, label.Font, label.TextSize = 1, Enum.Font.Code, 13
+                label.TextColor3, label.TextWrapped = Color3.fromRGB(245, 245, 245), true
+                label.TextXAlignment, label.TextYAlignment = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
+                label.Parent = frame
+                local close = Instance.new("TextButton")
+                close.Size, close.Position, close.Text = UDim2.new(0, 26, 0, 26), UDim2.new(1, -30, 0, 4), "X"
+                close.Parent = frame
+                close.MouseButton1Click:Connect(function() Session.CloseBoot() end)
+            end)
+        end
+        if label then pcall(function() label.Text = "ZEKIO SUPREME TEST r29\n" .. tostring(message):sub(1, 1100) end) end
+    end
+    function Session.Report(message)
+        stage, stageAt = tostring(message), os.clock()
+        warn("[Zekio TEST startup] " .. stage)
+        draw(stage)
+    end
+    function Session.CloseBoot()
+        if gui then pcall(function() gui:Destroy() end) end
+        gui, label = nil, nil
+    end
+    function Session.FailStartup(message)
+        Session.Failed = true
+        Session.ResetPartial()
+        Session.Report("GAGAL: " .. stage .. "\n" .. tostring(message) .. "\nKirim screenshot kotak ini.")
+    end
+    function Session.ResetPartial()
+        if Session.UnbindInput then pcall(Session.UnbindInput) end
+        for _, c in ipairs(Session.StartupConnections or {}) do pcall(function() c:Disconnect() end) end
+        for _, g in ipairs(Session.StartupGuis or {}) do pcall(function() g:Destroy() end) end
+        if Session.StartupWindow then pcall(function() Session.StartupWindow:Destroy() end) end
+    end
+    Session.Cleanup = function() Session.ResetPartial(); Session.CloseBoot() end
+    Session.Report(stage)
+    task.spawn(function()
+        while alive() and not Session.Ready and not Session.Failed do
+            task.wait(0.5)
+            local seconds = math.floor(os.clock() - stageAt)
+            if not Session.Ready and not Session.Failed and seconds >= 10 then
+                draw("Masih memuat (" .. seconds .. " detik): " .. stage .. "\nKirim screenshot jika tetap berhenti di sini.")
+            end
+        end
+    end)
+end)() end
 
 local startupOk, startupError = xpcall(function()
-if not alive() then return end
 do
     local getId = getthreadidentity or get_thread_identity or getidentity or (syn and syn.get_thread_identity)
     if type(getId) == "function" then pcall(function() Session.Ident = getId() end) end
@@ -1035,6 +129,8 @@ local Shared = (function()
 
     local function note(text)
         Session.Report("Data game: " .. tostring(text))
+        local f = G.__ZekioTestLaunchReport
+        if type(f) == "function" then pcall(f, "Startup r10: " .. text) end
     end
     local function field(v, k)
         local ok, value = pcall(function() return v[k] end)
@@ -1238,13 +334,23 @@ local Shared = (function()
             .. "Modul terbaca: " .. (#names > 0 and table.concat(names, "; ") or "tidak ada nama modul lama")
             .. (#boot.Errors > 0 and ("\n" .. table.concat(boot.Errors, "\n")) or "")
         note(message)
+        pcall(function()
+            local gui = Instance.new("ScreenGui")
+            gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "ZekioTestStartupProblem", false, 1000000
+            gui.Parent = PlayerGui
+            local text = Instance.new("TextLabel")
+            text.Size, text.Position = UDim2.new(0.9, 0, 0.55, 0), UDim2.new(0.05, 0, 0.4, 0)
+            text.BackgroundColor3, text.TextColor3 = Color3.fromRGB(20, 22, 29), Color3.new(1, 1, 1)
+            text.TextWrapped, text.TextSize = true, 15
+            text.Text = "ZEKIO TEST STARTUP r10\n" .. message:sub(1, 1400) .. "\nKirim screenshot kotak ini."
+            text.Parent = gui
+        end)
         if boot.EmptyRemotes then boot.EmptyRemotes:Destroy() end
         error(message, 0)
     end
     note(boot.Status)
     return boot
 end)()
-if not alive() then return end
 local WorldRemotes = Shared.Remotes
 local SetTileRemote = WorldRemotes:FindFirstChild("SetTile")
 local ItemDB = Shared.ItemDB
@@ -1256,7 +362,52 @@ local MenuModOk, MenuModule = Shared.MenuOK, Shared.Menu
 local RolesOk, RolesModule = Shared.RolesOK, Shared.Roles
 local SfxOk, SfxModule = Shared.SfxOK, Shared.Sfx
 
-local WindUI = Premium.EngineUI
+local WindUI = (function()
+    local urls = {
+        "https://github.com/Footagesus/WindUI/releases/download/1.6.66/main.lua",
+        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
+    }
+    local failures = {}
+    for i, url in ipairs(urls) do
+        Session.Report(("Mengunduh UI (%d/%d)"):format(i, #urls))
+        local job = { done = false }
+        local thread = task.spawn(function()
+            job.ok, job.body = pcall(game.HttpGet, game, url)
+            job.done = true
+        end)
+        local at = os.clock()
+        while not job.done and alive() and os.clock() - at < 12 do task.wait(0.05) end
+        if not alive() then error("Sesi tes sudah diganti / ditutup", 0) end
+        if not job.done then
+            if type(task.cancel) == "function" then pcall(task.cancel, thread) end
+            failures[#failures + 1] = "Jalur " .. i .. ": HTTP melewati 12 detik"
+        elseif not job.ok or type(job.body) ~= "string" or #job.body < 1000 then
+            failures[#failures + 1] = "Jalur " .. i .. ": " .. tostring(job.body):sub(1, 150)
+        else
+            Session.Report("Memuat pustaka UI dari jalur " .. i)
+            local chunk, compileError = loadstring(job.body, "=ZekioWindUI")
+            if chunk then
+                -- Fallback parent hanya untuk pustaka UI ini; fungsi gethui
+                -- global milik executor tidak diubah.
+                if type(getfenv) == "function" and type(setfenv) == "function" then
+                    local okEnv, environment = pcall(getfenv, chunk)
+                    if okEnv and type(environment) == "table" then
+                        local uiEnvironment = setmetatable({
+                            gethui = function() return Session.GuiParent(PlayerGui) end,
+                        }, { __index = environment, __newindex = environment })
+                        pcall(setfenv, chunk, uiEnvironment)
+                    end
+                end
+                local ok, library = pcall(chunk)
+                if ok and type(library) == "table" and type(library.CreateWindow) == "function" then return library end
+                failures[#failures + 1] = "Jalur " .. i .. ": " .. tostring(library):sub(1, 180)
+            else
+                failures[#failures + 1] = "Jalur " .. i .. ": " .. tostring(compileError):sub(1, 180)
+            end
+        end
+    end
+    error("WindUI gagal dimuat. " .. table.concat(failures, " | "), 0)
+end)()
 
 ---------------------------------------------------------------------
 -- PENGATURAN & DATA
@@ -1290,17 +441,11 @@ local State = {
     Collected = 0,                -- jumlah drop yang diambil
     CollectFail = 0,              -- jumlah drop yang ditolak server
     LastAction = "-",
-    SeedDrop = true,              -- seed hasil break sudah banyak -> drop ke titik drop
+    SeedDrop = false,             -- seed hasil break sudah banyak -> drop ke titik drop
     SeedDropAt = 190,             -- drop kalau seed sudah sebanyak ini
     SeedKeep = 0,                 -- seed yang disisakan
     Dropped = 0,
     DropPause = false,            -- Auto Farm dijeda sementara (sedang pergi drop)
-    TakeBlock = true,             -- block hampir habis -> ambil dari titik take, lalu balik farm
-    TakeBelow = 20,               -- take kalau stok block (tas + yang terpasang di grid) <= ini
-    TakeUpTo = 190,               -- ambil sampai block di tas sebanyak ini
-    TakeWorld = "",               -- "" = world ini | "WORLD" | "WORLD:ID"
-    TakeX = -1, TakeY = -1,       -- posisi berdiri di titik take (-1 = titik kedatangan)
-    Taken = 0,                    -- total block yang sudah diambil
 }
 
 local Misc = {
@@ -1310,9 +455,7 @@ local Misc = {
     UpHeld = false,   -- tombol ▲ di layar ditahan
     DownHeld = false, -- tombol ▼ di layar ditahan
     CustomName = true,          -- watermark nama (selalu aktif, mati hanya saat script ditutup)
-    NameText = "Zekio Supreme",  -- teks watermark
-    LegendTitle = false,         -- local-only cosmetic title above the character
-    LegendName = "",             -- empty uses the Roblox display name; can be edited
+    NameText = "Zekio supreme TEST",  -- teks watermark
 }
 
 -- Auto Clear World
@@ -1558,7 +701,7 @@ function UI.runJobs()
         if job and now >= job.at then
             UI.Jobs[key] = nil
             local ok, err = pcall(job.fn)
-            if not ok then warn("[Zekio Supreme Premium] UI job " .. tostring(key) .. ": " .. tostring(err)) end
+            if not ok then warn("[Zekio supreme TEST] UI job " .. tostring(key) .. ": " .. tostring(err)) end
         end
     end
 end
@@ -1889,7 +1032,7 @@ I18N.EN = {
     ["Isi URL webhook dulu"] = "Fill in the webhook URL first",
     ["Pesan tes masuk antrian"] = "Test message queued",
     ["URL webhook tidak valid"] = "Invalid webhook URL",
-    ["Tes notifikasi dari Zekio Supreme Premium"] = "Test notification from Zekio Supreme Premium",
+    ["Tes notifikasi dari Zekio supreme TEST"] = "Test notification from Zekio supreme TEST",
     -- pilihan dropdown
     ["Kiri → Kanan"] = "Left → Right", ["Semua pemain"] = "All players", ["Semua"] = "All",
     ["Depan"] = "Front", ["Break saja"] = "Break only", ["Place saja"] = "Place only",
@@ -2253,12 +1396,12 @@ end
 --      SEBELUM UI dibuat, jadi tombol & slider langsung tampil sesuai config.
 --   2. Tiap 3 detik pengaturan sekarang dibandingkan dengan yang terakhir disimpan.
 --      Ada yang berubah -> langsung disimpan (auto save).
---   3. File per akun: workspace/ZekioSupremePremium/config_<UserId>.json
+--   3. File per akun: workspace/ZekioSupremeTest/config_<UserId>.json
 --   Yang tidak disimpan: tombol jalan (Auto Farm / Clear / Farmer / Chat), fly & inf jump.
 local Config = {
     AutoSave = true,
     Paused = false,      -- true setelah reset (supaya file tidak dibuat lagi)
-    Folder = "ZekioSupremePremium",
+    Folder = "ZekioSupremeTest",
     Data = {},           -- isi file saat execute
     List = {},           -- tabel pengaturan yang disimpan
     LastJson = nil,
@@ -2375,8 +1518,7 @@ end)() end
 Config.add("Farm", State, {
     "Mode", "PlaceMs", "BreakMs", "AfterBreakMs", "HitsOverride", "SelectedId", "Offsets",
     "CalibX", "CalibY", "AntiAfk", "MutePunch", "Visual", "LiteMode", "AutoCollect", "MultiTarget",
-    "CollectAround", "CollectRadius", "CollectMode", "SeedDrop", "SeedDropAt", "SeedKeep",
-    "TakeBlock", "TakeBelow", "TakeUpTo", "TakeWorld", "TakeX", "TakeY",
+    "CollectAround", "CollectRadius", "CollectMode",
 })
 Config.add("Clear", Clear, { "UseBlock", "ScaffoldId", "Collect", "Sweep" })
 Config.add("Farmer", Farmer, {
@@ -2386,12 +1528,12 @@ Config.add("Farmer", Farmer, {
 -- versi ini, pilihan awal tetap harvest saja, tanpa tanam / auto drop.
 Farmer.Drop = false
 if Farmer.HarvestOnly then Farmer.Harvest, Farmer.Plant = true, false end
--- update 1903: game memberi jeda minimal antar aksi (place ~0.135 dtk, pukul ~0.19 dtk)
-State.PlaceMs = math.max(State.PlaceMs, 10)
-State.BreakMs = math.max(State.BreakMs, 10)
+-- update 1084: game memberi jeda minimal antar aksi (place ~0.135 dtk, pukul ~0.19 dtk)
+State.PlaceMs = math.max(State.PlaceMs, 140)
+State.BreakMs = math.max(State.BreakMs, 200)
 Farmer.HarvestMs = math.max(Farmer.HarvestMs, 140)
 Farmer.PlantMs = math.max(Farmer.PlantMs, 140)
-Config.add("Misc", Misc, { "Speed", "LegendTitle", "LegendName" })
+Config.add("Misc", Misc, { "Speed" })
 Config.add("Chat", Spam, { "Texts", "IntervalSec" })
 Config.add("Lahan", Land, { "X0", "X1", "Y0" })
 Config.add("Bangun", Build, { "BlockId", "ThenPabrik", "BreakX", "BreakY", "Tiles" })
@@ -2400,8 +1542,6 @@ Config.add("Pabrik", Pabrik, {
     "SeedId", "WholeWorld", "Tiles", "BreakX", "BreakY",
     "Drop", "Keep", "DropAt", "DropWorld", "DropX", "DropY",
 })
-Config.add("PremiumUI", Premium.Values, { "ui.theme", "ui.scale", "ui.notifications", "ui.transparency", "ui.layoutRevision" })
-Premium.ApplyAppearance()
 Config.add("Bahasa", I18N, { "Saved", "Ask" })
 I18N.Lang = (I18N.Saved == "en") and "en" or "id"
 
@@ -2466,7 +1606,7 @@ do (function()
                     Hook.Status = "Executor tidak punya fungsi request"
                 else
                     local body = HttpService:JSONEncode({
-                        username = "Zekio Supreme Premium",
+                        username = "Zekio supreme TEST",
                         content = ("**[%s]** %s"):format(LocalPlayer.Name, text),
                     })
                     local ok, res = pcall(req, {
@@ -2690,7 +1830,7 @@ function Refs.findInventory(roots, limit)
 end
 
 function Refs.inventoryFn(fn)
-    if type(getconstants) ~= "function" and not (debug and type(debug.getconstants) == "function") then return true end
+    if not getconsts then return true end
     local ok, constants = pcall(getconsts, fn)
     if not ok or type(constants) ~= "table" then return false end
     for _, key in pairs(constants) do
@@ -2733,6 +1873,7 @@ local function findRefs()
         return false, Refs.ScanErr
     end
     Refs.ScanErr = nil
+    Refs.ConstantsAPI = nil
     local previousInv = Refs.inventoryOK(Refs.Inv) and Refs.Inv or nil
     local previousSource = Refs.InvSource
     local inventoryRoots = {}
@@ -2838,6 +1979,7 @@ local function refsText()
         .. "\nKontrol gerak: " .. tostring(AutoInput and AutoInput.status and AutoInput.status() or "belum diperiksa")
         .. "\nStartup: " .. tostring(Shared and Shared.Status or "-")
         .. "\nDeteksi inventori r2: " .. tostring(Refs.InvSource or Refs.InvScanInfo or "-")
+        .. "\nPembaca fungsi game: " .. tostring(Refs.ConstantsAPI or "konstanta belum terbaca")
         .. (Refs.InvError and ("\nInventori: " .. Refs.InvError) or "")
         .. (Refs.InvWatchErr and ("\nEvent inventori: " .. Refs.InvWatchErr) or "")
         .. (Refs.ScanErr and ("\nScan: " .. Refs.ScanErr) or "")
@@ -3017,7 +2159,7 @@ function UI.checkInventory(force, silent)
     if UI.RefInfo then pcall(function() UI.RefInfo:SetDesc(refsText()) end) end
     local why = Refs.InvError or UI.DropErr
     if why then
-        warn("[Zekio Supreme Premium] inventori: " .. tostring(why))
+        warn("[Zekio supreme TEST] inventori: " .. tostring(why))
         if force and not silent then notify("Inventori", tostring(why), 6) end
     end
     return ok and why == nil, why
@@ -3133,7 +2275,7 @@ local function sendSetTile(layer, x, y, id)
         local ok, result, reason = pcall(Refs.SetTile, layer, x, y, id, false, false)
         if ok and result == false then return false, reason or "fungsi place game menolak aksi" end
         if ok then return true end
-        warn("[Zekio Supreme Premium] setTile game gagal, pakai remote langsung: " .. tostring(result))
+        warn("[Zekio supreme TEST] setTile game gagal, pakai remote langsung: " .. tostring(result))
     end
     if NetOk and type(Net) == "table" and type(Net.tile) == "table" then
         -- sama seperti game: layer 1 = fg, 2 = bg
@@ -4547,7 +3689,7 @@ local function startFarm()
             return tostring(message)
         end)
         if not ok and alive() and State.RunId == runId then
-            warn("[Zekio Premium Farm] " .. tostring(err))
+            warn("[Zekio TEST Farm] " .. tostring(err))
             stopFarm("Farm error: " .. tostring(err))
         end
     end)
@@ -6318,6 +5460,7 @@ stopClear = function(reason)
 end
 
 local function checkAutoStart()
+    if Session.DoorTravel and Session.DoorTravel.Busy then return "Tunggu Teleport ID Door selesai dulu" end
     if not Refs.World then return "Data world belum ketemu. Tekan 'Hubungkan ke game'" end
     if not Refs.Punch then return "Fungsi pukul game belum ketemu. Tekan 'Hubungkan ke game'" end
     if not OrigIsDown then AutoInput.bindMenu() end
@@ -6358,7 +5501,7 @@ local function startClear()
     task.spawn(function()
         local ok, e = pcall(clearLoop)
         if not ok then
-            warn("[Zekio Supreme Premium] Auto Clear error: " .. tostring(e))
+            warn("[Zekio supreme TEST] Auto Clear error: " .. tostring(e))
             if Clear.Running then stopClear("Error: " .. tostring(e)) end
         end
     end)
@@ -7718,7 +6861,7 @@ local function startFarmer()
     task.spawn(function()
         local ok, e = pcall(farmerLoop)
         if not ok then
-            warn("[Zekio Supreme Premium] Farmer error: " .. tostring(e))
+            warn("[Zekio supreme TEST] Farmer error: " .. tostring(e))
             if Farmer.Running then stopFarmer("Error: " .. tostring(e)) end
         end
     end)
@@ -7922,7 +7065,7 @@ local function startSpliceRoam()
     task.spawn(function()
         local ok, e = pcall(spliceRoamLoop, id)
         if not ok then
-            warn("[Zekio Supreme Premium] Splice error: " .. tostring(e))
+            warn("[Zekio supreme TEST] Splice error: " .. tostring(e))
             if Splice.Running and Splice.stop then Splice.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -8365,7 +7508,7 @@ local function pabrikBreak(o)
     Pabrik.CollectReason = nil
     Pabrik.Status = "Break " .. itemName(o.block) .. " di posisi pabrik"
     local ok, e = pcall(farmLoop, id)
-    if not ok then warn("[Zekio Supreme Premium] Pabrik break error: " .. tostring(e)) end
+    if not ok then warn("[Zekio supreme TEST] Pabrik break error: " .. tostring(e)) end
     State.Running = false
     State.Override = nil
     State.Quiet = false
@@ -8563,7 +7706,7 @@ task.spawn(function()
     while alive() do
         task.wait(2)
         local seed = State.SelectedId and seedOfBlock(State.SelectedId)
-        if State.Running and State.SeedDrop~=false and not State.Override and Pabrik.pointSet() and not State.DropPause and not Drops.WorkBusy
+        if State.Running and not State.Override and Pabrik.pointSet() and not State.DropPause and not Drops.WorkBusy
             and (not Drops.Pool or Drops.Pool.busy == 0) and seed
             and os.clock() >= (State.DropOffUntil or 0) then
             local n = invCount(seed)
@@ -8596,176 +7739,6 @@ task.spawn(function()
         end
     end
 end)
-
--- Auto Take Block: stok block hampir habis -> jeda Auto Farm, pergi ke titik take (bisa world lain /
--- WORLD:ID), pungut drop block yang dipakai farm, lalu balik ke posisi break awal dan lanjut.
-do
-    local function parseTarget(raw)
-        raw = tostring(raw or ""):gsub("%s", "")
-        local name, door = string.match(raw, "^([^:]*):(.+)$")
-        if not name then name = raw end
-        name = string.upper(name):gsub("[^A-Z0-9]", "")
-        if door == "" then door = nil end
-        return name, door
-    end
-    local function takePointSet()
-        if State.TakeX >= 0 then return true end
-        local name, door = parseTarget(State.TakeWorld)
-        if door then return true end
-        return name ~= "" and name ~= Guard.worldName()
-    end
-    Auto.takePointSet = takePointSet
-    Auto.parseTakeTarget = function() return parseTarget(State.TakeWorld) end
-
-    -- stok = block di tas + block yang sedang terpasang di tile grid (PNB: sebagian ada di world)
-    local function blockStock(block)
-        local n = invCount(block)
-        local px, py = getPlayerTile()
-        if px then
-            for key in pairs(farmOffsets()) do
-                local dx, dy = string.match(key, "^(-?%d+),(-?%d+)$")
-                if dx and tileAt("fg", px + tonumber(dx), py + tonumber(dy)) == block then n = n + 1 end
-            end
-        end
-        return n
-    end
-
-    -- Hasil: ok, alasan ("nopoint" | "home" | teks error), jumlah block terambil
-    local function takeTrip(block, upTo, live, say)
-        say = say or function() end
-        if not takePointSet() then
-            say("Titik take belum diatur (tab Titik Take), take dilewati")
-            return false, "nopoint", 0
-        end
-        local name, door = parseTarget(State.TakeWorld)
-        local home = Guard.worldName()
-        if name == "" then name = home end
-        Pabrik.Traveling = true
-        local pendingUntil = os.clock() + 2
-        while live() and Drops.Pool and Drops.Pool.busy > 0 and os.clock() < pendingUntil do task.wait(0.05) end
-        if not live() or (Drops.Pool and Drops.Pool.busy > 0) then
-            Pabrik.Traveling = false
-            autoEnd()
-            return false, "Collect belum selesai / sesi dihentikan; take ditunda", 0
-        end
-        local away = name ~= home
-        local ok, why, got = true, nil, 0
-        if away or door then
-            say("Pergi ke " .. name .. (door and (":" .. door) or "") .. " untuk ambil block")
-            local okw, err = goWorld(name, door)
-            if not okw then ok, why = false, "gagal masuk " .. name .. " (" .. tostring(err) .. ")" end
-        end
-        if ok and live() and State.TakeX >= 0 then
-            say(("Jalan ke posisi take (%d,%d)"):format(State.TakeX, State.TakeY))
-            if not walkTo(State.TakeX, State.TakeY, 60, function() return not live() end) then
-                ok, why = false, "tidak bisa jalan ke posisi take"
-            end
-        end
-        if ok and live() then
-            Drops.bindWorld()
-            local t0 = os.clock()
-            while live() and not Drops.list and os.clock() - t0 < 4 do
-                pcall(findDropRefs)
-                if Drops.list then break end
-                task.wait(0.5)
-            end
-            if not Drops.list then ok, why = false, "daftar drop belum terbaca; tekan Hubungkan ke game" end
-        end
-        if ok and live() then
-            say("Ambil block " .. itemName(block))
-            local before = invCount(block)
-            local function want() return live() and invCount(block) < upTo end
-            Move.NoZone = true -- drop di titik take / titik drop boleh diambil
-            Move.WorkCollect = true
-            autoBegin()
-            for _ = 1, 4 do
-                if not want() then break end
-                local b0 = invCount(block)
-                pcall(Move.fetchDrops, want, 999, function(d) return d.id == block end, 40)
-                releaseInput()
-                task.wait(0.4)
-                if invCount(block) <= b0 then break end
-            end
-            Move.WorkCollect, Move.NoZone = false, false
-            releaseInput()
-            autoEnd()
-            got = math.max(0, invCount(block) - before)
-            if got > 0 then
-                local msg = ("Take %s x%d di %s"):format(itemName(block), got, Guard.worldName())
-                say(msg)
-                notify("Take Block", msg, 4)
-                Hook.send("pabrik", msg)
-            elseif live() then
-                ok, why = false, "tidak ada drop " .. itemName(block) .. " di titik take"
-            end
-        end
-        if not live() then ok, why = false, "Take dibatalkan" end
-        if not ok then
-            say("Take gagal: " .. tostring(why))
-            notify("Take Block", "Take gagal: " .. tostring(why), 5)
-            Hook.send("pabrik", "Take gagal: " .. tostring(why))
-        end
-        if away and home ~= "" and Guard.worldName() ~= home and State.RunId then
-            say("Pulang ke " .. home)
-            local okh = goWorld(home, nil)
-            if not okh then
-                task.wait(5)
-                okh = goWorld(home, nil)
-            end
-            if not okh then
-                Pabrik.Traveling = false
-                autoEnd()
-                return false, "home", got
-            end
-        end
-        Pabrik.Traveling = false
-        autoEnd()
-        return ok, why, got
-    end
-    Auto.takeTrip = takeTrip
-
-    task.spawn(function()
-        while alive() do
-            task.wait(0.5)
-            local block = State.SelectedId
-            if State.Running and State.TakeBlock ~= false and not State.Override and block
-                and farmMode() ~= "Break saja" and takePointSet() and not State.DropPause
-                and not Drops.WorkBusy and (not Drops.Pool or Drops.Pool.busy == 0)
-                and os.clock() >= (State.TakeOffUntil or 0) then
-                local upTo = math.clamp(math.floor(State.TakeUpTo or 190), 2, 200)
-                local below = math.min(math.floor(State.TakeBelow or 20), upTo - 1)
-                local s = playerState()
-                if s and blockStock(block) <= below and invCount(block) < upTo then
-                    local hx, hy = startNode(s)
-                    local runId = State.RunId
-                    local function live() return State.Running and alive() and State.RunId == runId end
-                    State.DropPause = true
-                    task.wait(0.8) -- tunggu pukulan terakhir selesai
-                    local ok, why, got = false, "Take dibatalkan", 0
-                    if live() then
-                        ok, why, got = takeTrip(block, upTo, live, function(t) State.LastAction = t end)
-                    end
-                    State.Taken = (State.Taken or 0) + (got or 0)
-                    if not ok then
-                        State.TakeError = tostring(why)
-                        State.TakeOffUntil = os.clock() + ((why == "nopoint") and 60 or 90)
-                    else State.TakeError, State.TakeOffUntil = nil, 0 end
-                    if why == "home" then
-                        stopFarm("Gagal pulang ke world farm")
-                    elseif live() then
-                        State.LastAction = ("Jalan balik ke posisi farm (%d,%d)"):format(hx, hy)
-                        if not walkTo(hx, hy, 60, function() return not live() end) then
-                            stopFarm("Gagal balik ke posisi farm, Auto Farm dihentikan")
-                        else
-                            State.LastAction = State.TakeError and ("Take tertunda: " .. State.TakeError) or "Lanjut Auto Farm"
-                        end
-                    end
-                    State.DropPause = false
-                end
-            end
-        end
-    end)
-end
 
 local PHASE_NAME = { panen = "PANEN", ambil = "AMBIL BLOCK", tanam = "TANAM", ["break"] = "BREAK", tunggu = "TUNGGU" }
 
@@ -9005,7 +7978,7 @@ function Pabrik.start()
     task.spawn(function()
         local ok, e = pcall(pabrikLoop, id)
         if not ok then
-            warn("[Zekio Supreme Premium] Pabrik error: " .. tostring(e))
+            warn("[Zekio supreme TEST] Pabrik error: " .. tostring(e))
             if Pabrik.Running then Pabrik.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -9660,6 +8633,10 @@ function Vend.stop(reason)
 end
 
 function Vend.start()
+    if Session.DoorTravel and Session.DoorTravel.Busy then
+        notify("Vending", "Tunggu Teleport ID Door selesai dulu", 4)
+        return
+    end
     if Vend.Running then return end
     local err
     if not Refs.World then
@@ -9697,7 +8674,7 @@ function Vend.start()
     task.spawn(function()
         local ok, e = pcall(vendLoop, id)
         if not ok then
-            warn("[Zekio Supreme Premium] Vending error: " .. tostring(e))
+            warn("[Zekio supreme TEST] Vending error: " .. tostring(e))
             if Vend.Running then Vend.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -10454,7 +9431,7 @@ function Build.breakSession(o)
     end)
     Build.Status = ("Break %s di posisi break Dirt Farm (%d,%d)"):format(itemName(o.block), Build.BreakX, Build.BreakY)
     local ok, e = pcall(farmLoop, id)
-    if not ok then warn("[Zekio Supreme Premium] Break Dirt Farm error: " .. tostring(e)) end
+    if not ok then warn("[Zekio supreme TEST] Break Dirt Farm error: " .. tostring(e)) end
     State.Running = false
     State.Override = nil
     State.Quiet = false
@@ -10840,7 +9817,7 @@ function Build.start()
     task.spawn(function()
         local ok, e = pcall(buildLoop, id)
         if not ok then
-            warn("[Zekio Supreme Premium] Bangun Dirt Farm error: " .. tostring(e))
+            warn("[Zekio supreme TEST] Bangun Dirt Farm error: " .. tostring(e))
             if Build.Running then Build.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -10960,405 +9937,146 @@ task.spawn(function()
 end)
 
 ---------------------------------------------------------------------
--- WATERMARK DAN TITLE LOKAL
+-- WATERMARK NAMA Zekio supreme TEST (hanya di layar sendiri)
 ---------------------------------------------------------------------
--- Local nameplate styling only; no title entitlement or server state is changed.
+-- Nama asli (huruf gambar "BitmapText") disembunyikan, diganti teks beranimasi:
+-- warna gradient mengalir + denyut halus. Pemain lain tetap melihat nama asli.
+-- Selalu aktif sebagai penanda script (tidak ada tombol on/off).
 local TextService = game:GetService("TextService")
 local NameFx = { t0 = os.clock() }
+
 local NAME_COLORS = ColorSequence.new({
-    ColorSequenceKeypoint.new(0.00, Color3.fromRGB(170,90,255)),
-    ColorSequenceKeypoint.new(0.25, Color3.fromRGB(60,205,255)),
-    ColorSequenceKeypoint.new(0.50, Color3.fromRGB(255,110,210)),
-    ColorSequenceKeypoint.new(0.75, Color3.fromRGB(60,205,255)),
-    ColorSequenceKeypoint.new(1.00, Color3.fromRGB(170,90,255)),
+    ColorSequenceKeypoint.new(0.00, Color3.fromRGB(170, 90, 255)),  -- ungu
+    ColorSequenceKeypoint.new(0.25, Color3.fromRGB(60, 205, 255)),  -- biru muda
+    ColorSequenceKeypoint.new(0.50, Color3.fromRGB(255, 110, 210)), -- pink
+    ColorSequenceKeypoint.new(0.75, Color3.fromRGB(60, 205, 255)),
+    ColorSequenceKeypoint.new(1.00, Color3.fromRGB(170, 90, 255)),
 })
 local NAME_FONT = Enum.Font.FredokaOne
 
-function NameFx.cleanName(value)
-    local name=tostring(value or ""):gsub("%c",""):gsub("^%s+",""):gsub("%s+$","")
-    name=name:gsub("%s+[Oo][Ff]%s+[Ll][Ee][Gg][Ee][Nn][Dd]$",""):gsub("%s+$","")
-    if string.upper(name)=="OF LEGEND" then name="" end
-    local count=utf8.len(name)
-    if not count or count==0 then
-        name=tostring(LocalPlayer.DisplayName or LocalPlayer.Name or "Zekio Supreme")
-        count=utf8.len(name)
-    end
-    if count and count>32 then name=name:sub(1,utf8.offset(name,33)-1) end
-    return name
-end
-function NameFx.legendText()
-    return NameFx.cleanName(Misc.LegendName).." OF LEGEND"
-end
+-- Tempat nama: di atas karakter & panel kiri atas
 local function nameHolders()
-    local gg=PlayerGui:FindFirstChild("GameGui")
-    local world=gg and gg:FindFirstChild("World")
-    local cam=world and world:FindFirstChild("Camera")
-    local chat=PlayerGui:FindFirstChild("ChatGui")
-    local hud=chat and chat:FindFirstChild("HUD")
-    local panel=hud and hud:FindFirstChild("PlayerPanel")
-    return cam and cam:FindFirstChild("NameTag"),panel and panel:FindFirstChild("Name")
+    local gg = PlayerGui:FindFirstChild("GameGui")
+    local world = gg and gg:FindFirstChild("World")
+    local cam = world and world:FindFirstChild("Camera")
+    local chat = PlayerGui:FindFirstChild("ChatGui")
+    local hud = chat and chat:FindFirstChild("HUD")
+    local panel = hud and hud:FindFirstChild("PlayerPanel")
+    return cam and cam:FindFirstChild("NameTag"), panel and panel:FindFirstChild("Name")
 end
-local function textWidth(text,size)
-    local ok,v=pcall(TextService.GetTextSize,TextService,text,size,NAME_FONT,Vector2.new(2000,200))
-    return (ok and v.X or #text*size*.55)+6
-end
-function NameFx.makeOrb(holder,size,z)
-    local orb=Instance.new("Frame")
-    orb.Name="ZekioLegendOrb";orb.BackgroundTransparency=1;orb.BorderSizePixel=0
-    orb.Size=UDim2.fromOffset(size,size);orb.AnchorPoint=Vector2.new(0,.5)
-    orb.Position=UDim2.new(0,2,.5,0);orb.ZIndex=z;orb.Parent=holder
-    local function disk(parent,diameter,x,y,color,alpha,index)
-        local f=Instance.new("Frame")
-        f.Size=UDim2.fromOffset(diameter,diameter);f.Position=UDim2.fromOffset(x,y)
-        f.BackgroundColor3=color;f.BackgroundTransparency=alpha;f.BorderSizePixel=0;f.ZIndex=index;f.Parent=parent
-        local corner=Instance.new("UICorner");corner.CornerRadius=UDim.new(1,0);corner.Parent=f
-        return f
-    end
-    disk(orb,size+6,-3,-3,Color3.fromRGB(255,210,56),.72,z)
-    local core=disk(orb,size,0,0,Color3.fromRGB(255,204,45),0,z+1)
-    local stroke=Instance.new("UIStroke");stroke.Thickness=1;stroke.Color=Color3.fromRGB(203,141,16);stroke.Parent=core
-    disk(orb,math.max(4,size*.42),size*.19,size*.12,Color3.fromRGB(255,255,213),.08,z+2)
-    return orb
-end
-local function makeLabel(holder,size,isTag)
-    local lb=Instance.new("TextLabel")
-    lb.Name="ZekioPremiumName";lb.BackgroundTransparency=1;lb.RichText=false
-    lb.Font=NAME_FONT;lb.TextSize=size;lb.TextColor3=Color3.new(1,1,1);lb.Text=Misc.NameText
-    lb.ZIndex=isTag and 1017 or 10
-    local inset
-    if isTag then
-        lb.AnchorPoint=Vector2.new(.5,.5);lb.Position=UDim2.fromScale(.5,.5)
-        inset=Instance.new("UIPadding");inset.PaddingLeft=UDim.new(0,0);inset.Parent=lb
-    else
-        lb.AnchorPoint=Vector2.new(0,.5);lb.Position=UDim2.new(0,3,.5,0);lb.TextXAlignment=Enum.TextXAlignment.Left
-    end
-    local stroke=Instance.new("UIStroke")
-    stroke.Thickness=2;stroke.Color=Color3.fromRGB(25,12,40);stroke.Transparency=.1;stroke.Parent=lb
-    local gradient=Instance.new("UIGradient");gradient.Color=NAME_COLORS;gradient.Rotation=12;gradient.Parent=lb
-    local scale=Instance.new("UIScale");scale.Parent=lb;lb.Parent=holder
-    return {holder=holder,bitmap=holder:FindFirstChild("BitmapText"),label=lb,gr=gradient,sc=scale,
-        pad=inset,size=size,isTag=isTag,text=nil,w=0,legend=nil}
-end
-local function dropEntry(entry)
-    if not entry then return end
-    pcall(function() entry.label:Destroy() end)
-    if entry.orb then pcall(function() entry.orb:Destroy() end) end
-    if entry.bitmap then pcall(function() entry.bitmap.Visible=true end) end
-    if entry.isTag and entry.bitmap then
-        pcall(function()
-            local width=entry.bitmap.Size.X.Offset
-            entry.holder.Size=UDim2.fromOffset(width,entry.holder.Size.Y.Offset)
-            local wrench=entry.holder:FindFirstChild("Wrench")
-            if wrench then wrench.Position=UDim2.fromOffset(width+4,wrench.Position.Y.Offset) end
-        end)
-    end
-end
-local function nameRestore()
-    if NameFx.shutdownTitle then NameFx.shutdownTitle() end
-    dropEntry(NameFx.tag);dropEntry(NameFx.panel)
-    NameFx.tag,NameFx.panel=nil,nil
-end
-local function nameKeep(entry,holder,size,isTag)
-    if not holder then dropEntry(entry);return nil end
-    if not entry or entry.holder~=holder or not entry.label.Parent then
-        dropEntry(entry);entry=makeLabel(holder,size,isTag)
-    end
-    local legend=isTag and Misc.LegendTitle==true
-    local text=legend and NameFx.legendText() or Misc.NameText
-    if entry.text~=text or entry.legend~=legend then
-        entry.text,entry.legend=text,legend;entry.label.Text=text
-        entry.w=textWidth(text,size)+(legend and 24 or 0)
-        entry.label.TextColor3=legend and Color3.fromRGB(199,255,157) or Color3.new(1,1,1)
-        entry.gr.Enabled=not legend
-        if isTag then
-            entry.label.TextXAlignment=legend and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
-            entry.pad.PaddingLeft=UDim.new(0,legend and 24 or 0)
-        end
-    end
-    if legend and not entry.orb then entry.orb=NameFx.makeOrb(holder,math.floor(size*.74),entry.label.ZIndex) end
-    if entry.orb then entry.orb.Visible=legend end
-    if entry.bitmap and entry.bitmap.Visible then entry.bitmap.Visible=false end
-    if isTag then
-        local height=math.max(holder.Size.Y.Offset,size+6)
-        if entry.label.Size.X.Offset~=entry.w or entry.label.Size.Y.Offset~=height then entry.label.Size=UDim2.fromOffset(entry.w,height) end
-        if holder.Size.X.Offset~=entry.w then holder.Size=UDim2.fromOffset(entry.w,holder.Size.Y.Offset) end
-        local wrench=holder:FindFirstChild("Wrench")
-        if wrench and wrench.Position.X.Offset~=entry.w+4 then wrench.Position=UDim2.fromOffset(entry.w+4,wrench.Position.Y.Offset) end
-    else entry.label.Size=UDim2.new(1,-6,1,0) end
-    return entry
-end
--- An independent screen-space title avoids clipping in the game's sprite frames.
-function NameFx.setStatus(message)
-    if NameFx.Status==message then return end
-    NameFx.Status=message
-    if UI.TitleTargetStatus then pcall(function() UI.TitleTargetStatus:SetDesc(message) end) end
-end
-function NameFx.restoreHidden()
-    for object,entry in pairs(NameFx.Hidden or {}) do
-        for _,connection in ipairs(entry.connections) do connection:Disconnect() end
-        pcall(function()
-            if object.Parent then
-                for property,spec in pairs(entry.properties) do object[property]=spec.original end
-            end
-        end)
-    end
-    NameFx.Hidden={}
-end
-function NameFx.shutdownTitle()
-    NameFx.restoreHidden()
-    if NameFx.OverlayGui then pcall(function() NameFx.OverlayGui:Destroy() end) end
-    NameFx.OverlayGui,NameFx.Overlay,NameFx.HiddenTarget=nil,nil,nil
-    NameFx.Cache=nil
-end
-local function titleGui(object)
-    if not object then return false end
-    local ok,result=pcall(function() return object:IsA("GuiObject") end)
-    return ok and result
-end
-local function titleChild(root,name,recursive)
-    if not root then return nil end
-    local ok,result=pcall(function() return root:FindFirstChild(name,recursive==true) end)
-    return ok and result or nil
-end
-local function titleChildren(root)
-    local out,queue={}, {root}
-    local index=1
-    while index<=#queue and #out<3500 do
-        local current=queue[index];index+=1
-        local ok,children=pcall(function() return current:GetChildren() end)
-        if ok then
-            for _,child in ipairs(children) do
-                local name=string.lower(child.Name or "")
-                if name~="tiles" then
-                    out[#out+1]=child;queue[#queue+1]=child
-                    if #out>=3500 then break end
-                end
-            end
-        end
-    end
-    return out
-end
-local function titleBounds(object)
-    if not titleGui(object) then return nil end
-    local ok,position,size=pcall(function() return object.AbsolutePosition,object.AbsoluteSize end)
-    if ok and size.X>0 and size.Y>0 then return position,size end
-    local bitmap=titleChild(object,"BitmapText",true)
-    if bitmap and titleGui(bitmap) then
-        local good,p,s=pcall(function() return bitmap.AbsolutePosition,bitmap.AbsoluteSize end)
-        if good and s.X>0 and s.Y>0 then return p,s end
-    end
-end
-local function titleVisible(object)
-    local current=object
-    for _=1,24 do
-        if not current then return true end
-        if titleGui(current) and current.Visible==false and not (NameFx.Hidden and NameFx.Hidden[current]) then return false end
-        local ok,isScreen=pcall(function() return current:IsA("ScreenGui") end)
-        if ok and isScreen and current.Enabled==false then return false end
-        current=current.Parent
-    end
-    return true
-end
-local function titleOtherPlayer(object,world,localView)
-    local current=object
-    for _=1,20 do
-        if not current or current==world then return false end
-        if current==localView then return false end
-        local name=string.lower(current.Name or "")
-        if name=="others" or name=="otherplayers" or name=="players" then return true end
-        local ok,uid=pcall(function() return current:GetAttribute("UserId") end)
-        local id=tonumber(uid)
-        if ok and id and id>0 and id~=LocalPlayer.UserId then return true end
-        current=current.Parent
-    end
-    return false
-end
-function NameFx.resolveTitle(force)
-    local cached=NameFx.Cache
-    if not force and cached and cached.world.Parent then
-        if cached.pv and not cached.pv.Parent then cached.pv=nil;force=true end
-        if cached.tag and not cached.tag.Parent then cached.tag=nil;force=true end
-        if not force and os.clock()<(NameFx.NextScan or 0) then return cached end
-    end
-    if not force and not cached and os.clock()<(NameFx.NextScan or 0) then return nil end
-    NameFx.NextScan=os.clock()+1
-    local candidates={}
-    if Shared and Shared.GameGui then candidates[#candidates+1]=Shared.GameGui end
-    local direct=titleChild(PlayerGui,"GameGui")
-    if direct then candidates[#candidates+1]=direct end
-    candidates[#candidates+1]=PlayerGui
-    local world,camera,pv
-    for _,root in ipairs(candidates) do
-        if root then
-            local candidate=(root.Name=="World" and root) or titleChild(root,"World",true)
-            local cam=titleChild(candidate,"Camera",true)
-            local view=titleChild(cam or candidate,"PlayerView",true)
-            if candidate and (cam or view) then world,camera,pv=candidate,cam,view;break end
-        end
-    end
-    if not world then NameFx.Cache=nil;return nil end
-    local tag=titleChild(camera,"NameTag") or titleChild(pv,"NameTag",true)
-        or titleChild(pv,"NamePlate",true) or titleChild(pv,"PlayerName",true)
-    if tag and (not titleGui(tag) or titleOtherPlayer(tag,world,pv)) then tag=nil end
-    if not tag then
-        local ppos,psize=titleBounds(pv)
-        local best,bestScore,secondScore
-        for index,node in ipairs(titleChildren(world)) do
-            if index>3500 then break end
-            local name=string.lower(node.Name or "")
-            if (name=="nametag" or name=="nameplate" or name=="playername" or name=="bitmaptext")
-                and not titleOtherPlayer(node,world,pv) then
-                local holder=name=="bitmaptext" and node.Parent or node
-                local pos,size=titleBounds(holder)
-                local score
-                if pos and ppos then
-                    local dx=math.abs(pos.X+size.X/2-(ppos.X+psize.X/2))
-                    local dy=(ppos.Y-(pos.Y+size.Y/2))
-                    if dx<=math.max(80,psize.X*1.5) and dy>=-psize.Y*.35 and dy<=math.max(140,psize.Y*1.5) then
-                        score=dx+math.abs(dy)*.4
-                    end
-                elseif pos and name=="nametag" then score=100 end
-                if score then
-                    if not bestScore or score<bestScore then secondScore=bestScore;best,bestScore=holder,score
-                    elseif holder~=best and (not secondScore or score<secondScore) then secondScore=score end
-                end
-            end
-        end
-        if best and (not secondScore or secondScore-bestScore>4) then tag=best end
-    end
-    cached={world=world,pv=pv,tag=tag}
-    NameFx.Cache=cached
-    return cached
-end
-function NameFx.hideOriginal(holder)
-    if NameFx.HiddenTarget~=holder then NameFx.restoreHidden();NameFx.HiddenTarget=holder end
-    if not holder then return end
-    NameFx.Hidden=NameFx.Hidden or {}
-    local function mask(object,property,value)
-        local entry=NameFx.Hidden[object]
-        if not entry then entry={properties={},connections={}};NameFx.Hidden[object]=entry end
-        if entry.properties[property] then return end
-        entry.properties[property]={original=object[property]}
-        entry.connections[#entry.connections+1]=object:GetPropertyChangedSignal(property):Connect(function()
-            if alive() and Misc.LegendTitle and NameFx.Hidden[object]==entry and object[property]~=value then object[property]=value end
-        end)
-        object[property]=value
-    end
-    local function hide(object)
-        if not titleGui(object) then return end
-        if object:IsA("TextLabel") or object:IsA("TextBox") then
-            mask(object,"TextTransparency",1);mask(object,"TextStrokeTransparency",1)
-            for _,child in ipairs(object:GetChildren()) do if child:IsA("UIStroke") then mask(child,"Transparency",1) end end
-        else mask(object,"Visible",false) end
-    end
-    local bitmap=titleChild(holder,"BitmapText",true)
-    if bitmap then hide(bitmap) end
-    if holder:IsA("TextLabel") or holder:IsA("TextBox") then hide(holder) end
-    for _,child in ipairs(holder:GetChildren()) do
-        local name=string.lower(child.Name or "")
-        if child.Name=="ZekioTestName" or child.Name=="ZekioPremiumName" then hide(child)
-        elseif child:IsA("TextLabel") and not (name:find("wrench",1,true) or name:find("flag",1,true)
-            or name:find("country",1,true) or name:find("badge",1,true) or name:find("role",1,true)) then hide(child) end
-    end
-end
-function NameFx.ensureOverlay()
-    if NameFx.OverlayGui and NameFx.OverlayGui.Parent then return NameFx.Overlay end
-    local screen=Instance.new("ScreenGui")
-    screen.Name="ZekioLegendTitleLayer";screen.ResetOnSpawn=false;screen.IgnoreGuiInset=true
-    screen.DisplayOrder=math.max(1,Premium.Gui.DisplayOrder-1);screen.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
-    screen.Parent=Session.GuiParent(PlayerGui)
-    Session.StartupGuis=Session.StartupGuis or {};table.insert(Session.StartupGuis,screen)
-    local function panel(parent,name)
-        local f=Instance.new("Frame");f.Name=name;f.BackgroundTransparency=1;f.BorderSizePixel=0;f.Parent=parent;return f
-    end
-    local root=panel(screen,"TitleViewport");root.Size=UDim2.fromScale(1,1)
-    local group=panel(root,"TitleAnchor");group.AnchorPoint=Vector2.new(.5,1);group.Visible=false
-    local label=Instance.new("TextLabel")
-    label.Name="LegendText";label.BackgroundTransparency=1;label.RichText=false;label.Font=NAME_FONT
-    label.TextColor3=Color3.fromRGB(199,255,157);label.TextScaled=true;label.TextWrapped=false
-    label.TextXAlignment=Enum.TextXAlignment.Left;label.ZIndex=3;label.Parent=group
-    local stroke=Instance.new("UIStroke");stroke.Thickness=2;stroke.Color=Color3.fromRGB(25,37,13);stroke.Transparency=.12;stroke.Parent=label
-    local orb=panel(group,"LegendOrb");orb.AnchorPoint=Vector2.new(0,.5)
-    local function disk(name,size,pos,color,alpha,z)
-        local f=panel(orb,name);f.Size=size;f.Position=pos;f.BackgroundColor3=color;f.BackgroundTransparency=alpha;f.ZIndex=z
-        local corner=Instance.new("UICorner");corner.CornerRadius=UDim.new(1,0);corner.Parent=f;return f
-    end
-    disk("Glow",UDim2.fromScale(1.35,1.35),UDim2.fromScale(-.175,-.175),Color3.fromRGB(255,211,55),.72,1)
-    local gold=disk("Gold",UDim2.fromScale(1,1),UDim2.fromScale(0,0),Color3.fromRGB(255,204,45),0,2)
-    local edge=Instance.new("UIStroke");edge.Thickness=1;edge.Color=Color3.fromRGB(203,141,16);edge.Parent=gold
-    disk("Shine",UDim2.fromScale(.42,.42),UDim2.fromScale(.19,.12),Color3.fromRGB(255,255,213),.08,3)
-    NameFx.OverlayGui=screen
-    NameFx.Overlay={root=root,group=group,label=label,orb=orb}
-    return NameFx.Overlay
-end
-function NameFx.drawTitle()
-    local target=NameFx.resolveTitle(false)
-    local pvpos,pvsize,tagpos,tagsize
-    if target then
-        pvpos,pvsize=titleBounds(target.pv)
-        tagpos,tagsize=titleBounds(target.tag)
-    end
-    if not target or (not pvpos and not tagpos) or not titleVisible(target.pv or target.tag) then
-        if NameFx.Overlay then NameFx.Overlay.group.Visible=false end
-        NameFx.restoreHidden();NameFx.HiddenTarget=nil
-        NameFx.setStatus("Posisi karakter belum ditemukan. Masuk world lalu tekan Deteksi ulang nama.")
-        return
-    end
-    local overlay=NameFx.ensureOverlay()
-    local rp,rs=overlay.root.AbsolutePosition,overlay.root.AbsoluteSize
-    if rs.X<=0 or rs.Y<=0 then NameFx.setStatus("Menunggu ukuran layar…");return end
-    local x,y,height
-    if tagpos then
-        x,y=tagpos.X+tagsize.X/2,tagpos.Y+tagsize.Y
-        height=math.clamp(tagsize.Y,18,42)
-    else
-        x,y=pvpos.X+pvsize.X/2,pvpos.Y-math.max(2,pvsize.Y*.04)
-        height=math.clamp(pvsize.Y*.30,18,42)
-    end
-    local text=NameFx.legendText()
-    local diameter=height*.63
-    local gap=diameter+height*.28
-    local width=textWidth(text,height*.78)+gap
-    overlay.group.Size=UDim2.fromScale(width/rs.X,height/rs.Y)
-    overlay.group.Position=UDim2.fromScale((x-rp.X)/rs.X,(y-rp.Y)/rs.Y)
-    overlay.group.Visible=true
-    overlay.label.Position=UDim2.fromScale(gap/width,0);overlay.label.Size=UDim2.fromScale((width-gap)/width,1)
-    overlay.label.Text=text
-    overlay.orb.Size=UDim2.fromScale(diameter/width,diameter/height)
-    overlay.orb.Position=UDim2.fromScale((height*.06)/width,.5)
-    NameFx.hideOriginal(target.tag)
-    NameFx.setStatus("Title lokal aktif: "..text..(target.tag and "" or "\nNama bawaan belum dikenali; title mengikuti karakter."))
-end
-function NameFx.refresh()
-    if not alive() or not Misc.CustomName then return end
-    local tag,panelName=nameHolders()
-    if Misc.LegendTitle then
-        if NameFx.tag then dropEntry(NameFx.tag);NameFx.tag=nil end
-        NameFx.drawTitle()
-    else
-        if NameFx.Overlay then NameFx.Overlay.group.Visible=false end
-        NameFx.restoreHidden();NameFx.HiddenTarget=nil
-        NameFx.tag=nameKeep(NameFx.tag,tag,22,true)
-        NameFx.setStatus("OF LEGEND nonaktif")
-    end
-    NameFx.panel=nameKeep(NameFx.panel,panelName,21,false)
-end
-function NameFx.rescan()
-    NameFx.Cache=nil;NameFx.NextScan=0
-    NameFx.refresh()
-end
-Session.RestoreNames=nameRestore
-table.insert(Connections,RunService.RenderStepped:Connect(function()
-    if not alive() then return end
-    local ok,message=pcall(NameFx.refresh)
-    if not ok then NameFx.setStatus("Gagal menampilkan title: "..tostring(message):sub(1,220)) end
-    local elapsed=os.clock()-NameFx.t0
-    local offset=Vector2.new(((elapsed*.45)%2)-1,0)
-    local pulse=1+.045*math.sin(elapsed*3.2)
-    if NameFx.tag then NameFx.tag.gr.Offset=offset;NameFx.tag.sc.Scale=pulse end
-    if NameFx.panel then NameFx.panel.gr.Offset=offset;NameFx.panel.sc.Scale=pulse end
-end))
 
+local function textWidth(text, size)
+    local ok, v = pcall(TextService.GetTextSize, TextService, text, size, NAME_FONT, Vector2.new(2000, 200))
+    return (ok and v.X or #text * size * 0.55) + 6 -- +6 untuk garis tepi
+end
+
+local function makeLabel(holder, size, isTag)
+    local lb = Instance.new("TextLabel")
+    lb.Name = "ZekioTestName"
+    lb.BackgroundTransparency = 1
+    lb.Font = NAME_FONT
+    lb.TextSize = size
+    lb.TextColor3 = Color3.new(1, 1, 1)
+    lb.Text = Misc.NameText
+    lb.ZIndex = isTag and 1017 or 10
+    if isTag then
+        lb.AnchorPoint = Vector2.new(0.5, 0.5) -- denyut dari tengah
+        lb.Position = UDim2.fromScale(0.5, 0.5)
+    else
+        lb.AnchorPoint = Vector2.new(0, 0.5)
+        lb.Position = UDim2.new(0, 3, 0.5, 0)
+        lb.TextXAlignment = Enum.TextXAlignment.Left
+    end
+    local st = Instance.new("UIStroke")
+    st.Thickness = 2
+    st.Color = Color3.fromRGB(25, 12, 40)
+    st.Transparency = 0.1
+    st.Parent = lb
+    local gr = Instance.new("UIGradient")
+    gr.Color = NAME_COLORS
+    gr.Rotation = 12
+    gr.Parent = lb
+    local sc = Instance.new("UIScale")
+    sc.Parent = lb
+    lb.Parent = holder
+    return { holder = holder, bitmap = holder:FindFirstChild("BitmapText"), label = lb, gr = gr, sc = sc,
+        size = size, isTag = isTag, text = nil, w = 0 }
+end
+
+local function dropEntry(e)
+    if not e then return end
+    pcall(function() e.label:Destroy() end)
+    if e.bitmap then pcall(function() e.bitmap.Visible = true end) end
+    if e.isTag and e.bitmap then
+        -- kembalikan ukuran tag & posisi wrench sesuai nama asli
+        pcall(function()
+            local bw = e.bitmap.Size.X.Offset
+            e.holder.Size = UDim2.fromOffset(bw, e.holder.Size.Y.Offset)
+            local wr = e.holder:FindFirstChild("Wrench")
+            if wr then wr.Position = UDim2.fromOffset(bw + 4, wr.Position.Y.Offset) end
+        end)
+    end
+end
+
+local function nameRestore()
+    dropEntry(NameFx.tag)
+    dropEntry(NameFx.panel)
+    NameFx.tag, NameFx.panel = nil, nil
+end
+
+-- Pastikan label ada, nama asli tersembunyi, ukuran tag pas dengan teks
+local function nameKeep(e, holder, size, isTag)
+    if not holder then
+        dropEntry(e)
+        return nil
+    end
+    if not e or e.holder ~= holder or not e.label.Parent then
+        dropEntry(e)
+        e = makeLabel(holder, size, isTag)
+    end
+    if e.text ~= Misc.NameText then
+        e.text = Misc.NameText
+        e.label.Text = Misc.NameText
+        e.w = textWidth(Misc.NameText, size)
+    end
+    if e.bitmap and e.bitmap.Visible then e.bitmap.Visible = false end
+    if isTag then
+        local h = math.max(holder.Size.Y.Offset, size + 6)
+        if e.label.Size.X.Offset ~= e.w or e.label.Size.Y.Offset ~= h then
+            e.label.Size = UDim2.fromOffset(e.w, h)
+        end
+        if holder.Size.X.Offset ~= e.w then
+            holder.Size = UDim2.fromOffset(e.w, holder.Size.Y.Offset) -- bendera tetap di kiri nama
+        end
+        local wr = holder:FindFirstChild("Wrench")
+        if wr and wr.Position.X.Offset ~= e.w + 4 then
+            wr.Position = UDim2.fromOffset(e.w + 4, wr.Position.Y.Offset)
+        end
+    else
+        e.label.Size = UDim2.new(1, -6, 1, 0)
+    end
+    return e
+end
+
+-- Animasi tiap frame: gradient mengalir + denyut halus
+table.insert(Connections, RunService.RenderStepped:Connect(function()
+    if not alive() or not Misc.CustomName then return end
+    local tag, panelName = nameHolders()
+    NameFx.tag = nameKeep(NameFx.tag, tag, 22, true)
+    NameFx.panel = nameKeep(NameFx.panel, panelName, 21, false)
+    local t = os.clock() - NameFx.t0
+    local offset = Vector2.new(((t * 0.45) % 2) - 1, 0)
+    local pulse = 1 + 0.045 * math.sin(t * 3.2)
+    local tg, pn = NameFx.tag, NameFx.panel
+    if tg then
+        tg.gr.Offset = offset
+        tg.sc.Scale = pulse
+    end
+    if pn then
+        pn.gr.Offset = offset
+        pn.sc.Scale = pulse
+    end
+end))
 
 ---------------------------------------------------------------------
 -- ANTI AFK
@@ -11395,7 +10113,7 @@ local GRID_RADIUS = 2
 local CELL = 38
 local GAP = 4
 
-local GridGui = newScreenGui("ZekioPremiumGrid")
+local GridGui = newScreenGui("ZekioTestGrid")
 UI.GridGui = GridGui
 
 local side = GRID_RADIUS * 2 + 1
@@ -11659,12 +10377,12 @@ flyButton("▼", 40, function(v) Misc.DownHeld = v end)
 -- UI WINDUI
 ---------------------------------------------------------------------
 -- Bahasa tersimpan dipakai langsung. Pilihan bahasa tidak menahan pembuatan menu.
-Session.Report("Menghubungkan kontrol premium")
+Session.Report("Membuat menu TEST r29")
 local Window = I18N.wrap(WindUI:CreateWindow({
-    Title = "Zekio Supreme",
+    Title = "Zekio supreme TEST",
     Icon = "sprout",
-    Author = "Premium P10 | engine r29",
-    Folder = "ZekioSupremePremium",
+    Author = "v5.9.24 | TEST r29",
+    Folder = "ZekioSupremeTest",
     Size = UDim2.fromOffset(640, 380),
     Theme = "Dark",
     Transparent = true,
@@ -11680,7 +10398,7 @@ Session.Report("Menu dibuat; menyiapkan tab")
 -- Cadangan PC: kalau tombol susah dicari, tekan Insert.
 pcall(function()
     Window:EditOpenButton({
-        Title = "Zekio Supreme Premium",
+        Title = "Zekio supreme TEST",
         Icon = "sprout",
         Draggable = true,
         OnlyMobile = false,
@@ -11690,12 +10408,28 @@ end)
 -- Kalau 1 elemen error, tab lain tetap dibuat
 local function safe(fn)
     local ok, err = pcall(fn)
-    if not ok then Premium.RecordRegistrationError(err) end
+    if not ok then warn("[Zekio supreme TEST] UI error: " .. tostring(err)) end
 end
 
--- Native premium sidebar keeps its own category order and styling.
-local function makeTab(title,icon,group)
-    return I18N.wrap(Premium.CreateTab(title))
+-- Sidebar dikelompokkan: grup utama bisa dibuka / ditutup (isinya tab-tab)
+local Groups = {}
+for _, g in ipairs({
+    { key = "farm", title = "Farming", icon = "sprout", opened = true },
+    { key = "fitur", title = "Fitur", icon = "sparkles" },
+    { key = "aman", title = "Keamanan", icon = "shield" },
+    { key = "setel", title = "Setelan", icon = "settings" },
+}) do
+    local ok, sec = pcall(function()
+        return Window:Section({ Title = g.title, Icon = g.icon, Opened = g.opened == true })
+    end)
+    if ok and type(sec) == "table" and type(sec.Tab) == "function" then Groups[g.key] = sec end
+end
+
+local function makeTab(title, icon, group)
+    local parent = (group and Groups[group]) or Window
+    local ok, tab = pcall(function() return parent:Tab({ Title = title, Icon = icon }) end)
+    if ok and tab then return tab end
+    return Window:Tab({ Title = title })
 end
 
 -- Kotak di dalam tab yang bisa dibuka / ditutup (supaya tab tidak terlihat penuh).
@@ -11749,25 +10483,6 @@ end)
 Box.FarmCtl = box(FarmTab, "Kontrol", true)
 Box.FarmBlock = box(FarmTab, "Block", true)
 Box.FarmSpeed = box(FarmTab, "Mode & Kecepatan", false)
-Box.FarmDrop = box(FarmTab, "Drop seed", false)
-Box.FarmTake = box(FarmTab, "Take block", false)
-safe(function()
-    Box.FarmDrop:Toggle({Title="Auto Drop Seed",Desc="Antar seed hasil break ke Titik Drop, lalu kembali melanjutkan farm",
-        Value=State.SeedDrop,Callback=function(on) State.SeedDrop=on end})
-end)
-addNumber(Box.FarmDrop,{Title="Drop saat seed mencapai",Min=2,Max=200,Step=1,Default=State.SeedDropAt,
-    Callback=function(v) State.SeedDropAt=math.floor(v) end})
-addNumber(Box.FarmDrop,{Title="Seed yang disisakan",Min=0,Max=199,Step=1,Default=State.SeedKeep,
-    Callback=function(v) State.SeedKeep=math.floor(v) end})
-
-safe(function()
-    Box.FarmTake:Toggle({Title="Auto Take Block",Desc="Block hampir habis: ambil dari Titik Take, lalu kembali ke posisi farm",
-        Value=State.TakeBlock,Callback=function(on) State.TakeBlock=on end})
-end)
-addNumber(Box.FarmTake,{Title="Take saat block tersisa",Min=1,Max=199,Step=1,Default=State.TakeBelow,
-    Callback=function(v) State.TakeBelow=math.floor(v) end})
-addNumber(Box.FarmTake,{Title="Ambil sampai block",Min=2,Max=200,Step=1,Default=State.TakeUpTo,
-    Callback=function(v) State.TakeUpTo=math.floor(v) end})
 
 safe(function()
     UI.FarmToggle = Box.FarmCtl:Toggle({
@@ -12037,14 +10752,14 @@ end)
 addNumber(SpeedTab, {
     Title = "Speed Place (ms)",
     Desc = "Jeda setelah tiap place",
-    Min = 10, Max = 1000, Step = 10, Default = State.PlaceMs,
+    Min = 140, Max = 1000, Step = 10, Default = State.PlaceMs,
     Callback = function(v) State.PlaceMs = math.floor(v) end,
 })
 
 addNumber(SpeedTab, {
     Title = "Speed Break (ms)",
     Desc = "Jeda tiap pukulan (normal 220). Dipakai juga Clear",
-    Min = 10, Max = 1000, Step = 10, Default = State.BreakMs,
+    Min = 200, Max = 1000, Step = 10, Default = State.BreakMs,
     Callback = function(v) State.BreakMs = math.floor(v) end,
 })
 
@@ -12160,31 +10875,12 @@ end)
 
 safe(function()
     UI.GhostToggle = MiscTab:Toggle({
-        Title = "Fly + Tembus Block (beta)",
-        Desc = "Eksperimental: tombol ▲/▼; posisi dapat dikembalikan oleh server",
+        Title = "Fly + Tembus Block",
+        Desc = "Tembus block, pakai tombol ▲/▼ (bisa kena rollback)",
         Value = false,
         Callback = function(on) setGhost(on) end,
     })
 end)
-
--- ===== TAB: TITLE (cosmetic client-side display only) =====
-do (function()
-    local tab=makeTab("Title","crown","fitur")
-    local options=box(tab,"Legendary title",true)
-    Misc.LegendName=NameFx.cleanName(Misc.LegendName)
-    local preview=tab:Paragraph({Title="Pratinjau title",Desc=NameFx.legendText().."\nHanya terlihat di layarmu; title resmi akun tidak berubah."})
-    UI.TitleTargetStatus=tab:Paragraph({Title="Status nama",Desc=NameFx.Status or "Menunggu tampilan karakter…"})
-    local function refresh()
-        preview:SetDesc((Misc.LegendTitle and "Aktif: " or "Pratinjau: ")..NameFx.legendText().."\nHanya terlihat di layarmu; title resmi akun tidak berubah.")
-        NameFx.refresh()
-    end
-    options:Toggle({Title="OF LEGEND",Desc="Nama hijau dengan ikon emas di atas karakter",Value=Misc.LegendTitle,
-        Callback=function(on) Misc.LegendTitle=on;refresh() end})
-    options:Input({Title="Nama di atas karakter",Desc="Isi nama Growblox kamu jika berbeda dari nama Roblox",Value=Misc.LegendName,
-        Placeholder="Nama karakter",Callback=function(text) Misc.LegendName=NameFx.cleanName(text);refresh() end})
-    options:Button({Title="Deteksi ulang nama",Desc="Cari lagi posisi karakter dan label namanya",Callback=NameFx.rescan})
-    refresh()
-end)() end
 
 -- ===== TAB: AUTO CHAT =====
 local ChatTab = makeTab("Auto Chat", "message-circle", "fitur")
@@ -12452,7 +11148,7 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
         Guard.BackText = nil
         task.spawn(function()
             local ok, err = pcall(resumeAll, saved, token)
-            if not ok then warn("[Zekio Supreme Premium] Penjaga lanjut error: " .. tostring(err)) end
+            if not ok then warn("[Zekio supreme TEST] Penjaga lanjut error: " .. tostring(err)) end
             if Guard.Token == token and Guard.Mode == "back" then
                 Guard.Mode, Guard.Saved, Guard.BackText = "idle", nil, nil
             end
@@ -12534,6 +11230,10 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
     end
 
     function Guard.tick(here)
+        if Auto.DoorTravel and Auto.DoorTravel.Busy then
+            Guard.Status = "Sedang pindah lewat ID Door"
+            return
+        end
         if not Guard.On then
             Guard.Status = "Mati"
             return
@@ -12686,7 +11386,7 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
         while alive() do
             local here = (Guard.Mode ~= "away" and Guard.Mode ~= "out") and playersHere() or {}
             local ok, err = pcall(Guard.tick, here)
-            if not ok then warn("[Zekio Supreme Premium] Penjaga error: " .. tostring(err)) end
+            if not ok then warn("[Zekio supreme TEST] Penjaga error: " .. tostring(err)) end
             Guard.updateStatus(here)
             task.wait(0.5)
         end
@@ -14180,7 +12880,7 @@ do (function()
             return Vend.labels(m)
         end)
         if not ok then
-            warn("[Zekio Supreme Premium] daftar item vending error: " .. tostring(labels))
+            warn("[Zekio supreme TEST] daftar item vending error: " .. tostring(labels))
             return 0, "error: " .. tostring(labels)
         end
         local info = ("tas %d | drop %d | vending %d"):format(st.inv, st.drop, st.vend)
@@ -14193,7 +12893,7 @@ do (function()
             end)
             if not okR then
                 Vend.ItemSig = nil
-                warn("[Zekio Supreme Premium] refresh dropdown item vending gagal: " .. tostring(errR))
+                warn("[Zekio supreme TEST] refresh dropdown item vending gagal: " .. tostring(errR))
                 notify("Vending", "Daftar item gagal dimuat: " .. tostring(errR), 6)
                 return
             end
@@ -14481,7 +13181,7 @@ local Rejoin = {
     World = true,       -- masuk lagi kalau terlempar dari world
     Server = true,      -- rejoin kalau disconnect dari server
     DelaySec = 5,
-    ScriptUrl = Premium.LoaderURL,
+    ScriptUrl = "",
     Keep = false,       -- selalu kembali ke world tujuan kalau berada di luar world
     Target = "",        -- world tujuan (kosong = world terakhir)
     LastWorld = "",     -- world terakhir yang dimasuki
@@ -14497,7 +13197,7 @@ do (function()
     local TeleportService = game:GetService("TeleportService")
     local GuiService = game:GetService("GuiService")
     local canFile = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
-    local PENDING = "ZekioSupremePremium/rejoin_" .. tostring(LocalPlayer.UserId) .. ".json"
+    local PENDING = "ZekioSupremeTest/rejoin_" .. tostring(LocalPlayer.UserId) .. ".json"
 
     -- catat aktivitas selagi masih jalan
     task.spawn(function()
@@ -14755,6 +13455,177 @@ end)() end
 Config.add("Reconnect", Rejoin, { "On", "World", "Server", "DelaySec", "ScriptUrl", "Keep", "Target" })
 Config.add("Discord", Hook, { "On", "Url", "Penjaga", "Stop", "Full", "Bonus", "Rejoin", "Pabrik", "ReportMin" })
 
+---------------------------------------------------------------------
+-- TELEPORT ID DOOR: masuk lewat menu world game, dengan ID pintu tujuan
+---------------------------------------------------------------------
+do (function()
+    local Door = { World = "", Id = "", Busy = false, Cancelled = false,
+        Status = "Isi world dan ID Door, lalu tekan Teleport" }
+    Auto.DoorTravel = Door
+    Session.DoorTravel = Door
+    Config.add("TeleportDoor", Door, { "World", "Id" })
+
+    function Door.parse(world, id, here)
+        local function trim(value) return tostring(value or ""):match("^%s*(.-)%s*$") end
+        local name, door = trim(world), trim(id)
+        if name:find(":", 1, true) then
+            local a, b = name:match("^([^:]*):([^:]*)$")
+            if not a then return nil, nil, "Format tujuan harus WORLD:ID" end
+            a, b = trim(a), trim(b)
+            if door ~= "" and door ~= b then return nil, nil, "ID Door di kedua kolom berbeda" end
+            name, door = a, b
+        end
+        if name == "" then name = trim(here) end
+        name = name:upper()
+        if name == "" then return nil, nil, "Isi nama world tujuan dulu" end
+        if name:find("[^A-Z0-9]") then return nil, nil, "Nama world hanya boleh huruf dan angka" end
+        if door == "" then return nil, nil, "Isi ID Door tujuan dulu" end
+        if door:find("[%s%c:]") then return nil, nil, "ID Door tidak boleh berisi spasi atau titik dua" end
+        return name, door
+    end
+
+    function Door.status(message)
+        Door.Status = message
+        if UI.DoorStatus then pcall(function() UI.DoorStatus:SetDesc(message) end) end
+    end
+
+    function Door.perform(name, id, live)
+        if not live() then return false, "Perjalanan dibatalkan" end
+        -- Batalkan jadwal pulang Penjaga dan aktivitas dengan koordinat world lama.
+        Guard.Token = (Guard.Token or 0) + 1
+        Guard.Saved, Guard.Mode, Guard.CalmAt, Guard.BackText = nil, "idle", nil, nil
+        Rejoin.Last, Rejoin.LastAt = nil, os.clock()
+        Guard.stopAll()
+        if Guard.worldName() ~= "" then
+            Door.status("Keluar world untuk menuju " .. name .. ":" .. id)
+            if not Guard.leaveWorld() then return false, "Gagal keluar world lewat menu game" end
+            local untilAt = os.clock() + 2
+            while os.clock() < untilAt do
+                if not live() then return false, "Perjalanan dibatalkan" end
+                task.wait(0.1)
+            end
+        end
+        if not live() then return false, "Perjalanan dibatalkan" end
+        local w = Refs.World
+        if not w then return false, "Data world terputus; tekan Hubungkan ke game" end
+        local previous = rawget(w, "arriveDoor")
+        rawset(w, "arriveDoor", id) -- jalur ID pintu yang juga dipakai Titik Drop
+        local ok, result, message = pcall(function()
+            Door.status("Masuk " .. name .. " lewat ID Door " .. id .. "...")
+            local entered, err = Guard.enterWorld(name, live)
+            if not live() then return false, "Perjalanan dibatalkan" end
+            if not entered then return false, tostring(err or "Gagal masuk world") end
+            local deadline, loaded = os.clock() + 5, false
+            repeat
+                if not live() then return false, "Perjalanan dibatalkan" end
+                local current = Refs.World
+                if current and Guard.worldName() == name and type(rawget(current, "fg")) == "table"
+                    and Auto.here() ~= nil then
+                    loaded = true
+                    break
+                end
+                task.wait(0.1)
+            until os.clock() >= deadline
+            if not loaded then return false, "World tujuan belum termuat; periksa nama world dan aksesnya" end
+            -- Beri handler kedatangan game waktu membaca ID sebelum mengembalikan field sementara.
+            local untilAt = os.clock() + 0.5
+            while os.clock() < untilAt do
+                if not live() then return false, "Perjalanan dibatalkan" end
+                task.wait(0.1)
+            end
+            pcall(Guard.afterEnter)
+            return true, "World " .. name .. " dimuat; ID Door " .. id .. " diminta"
+        end)
+        -- Jangan meninggalkan ID ini untuk perjalanan lain, atau menimpa nilai yang diubah game.
+        if rawget(w, "arriveDoor") == id then rawset(w, "arriveDoor", previous) end
+        if not ok then return false, tostring(result) end
+        return result, message
+    end
+
+    function Door.start()
+        if Door.Busy then return false, "Perpindahan masih berjalan" end
+        if Rejoin.Busy or Pabrik.Traveling then
+            Door.status("Tunggu proses pindah world yang sedang berjalan selesai")
+            return false, Door.Status
+        end
+        local name, id, err = Door.parse(Door.World, Door.Id, Guard.worldName())
+        if not name then
+            Door.status(err)
+            notify("Teleport ID Door", err, 4)
+            return false, err
+        end
+        local w, menu = Refs.World, Refs.Menu
+        if not w or not ((menu and type(rawget(menu, "enter")) == "function")
+            or type(rawget(w, "enter")) == "function") then
+            Door.status("Fungsi masuk world belum terbaca; tekan Hubungkan ke game")
+            return false, Door.Status
+        end
+        Door.Busy, Door.Cancelled, Rejoin.Busy = true, false, true
+        Door.status("Menyiapkan tujuan " .. name .. ":" .. id)
+        task.spawn(function()
+            local function live() return alive() and not Door.Cancelled end
+            local ok, result, message = pcall(Door.perform, name, id, live)
+            Door.Busy, Rejoin.Busy = false, false
+            if not alive() then return end
+            if Door.Cancelled then
+                Door.status("Perjalanan dibatalkan")
+            elseif not ok or not result then
+                Door.status("Gagal: " .. tostring(ok and message or result))
+                notify("Teleport ID Door", Door.Status, 5)
+            else
+                Rejoin.LastWorld = name
+                Door.status(message)
+                notify("Teleport ID Door", message, 5)
+            end
+        end)
+        return true
+    end
+
+    function Door.cancel()
+        if not Door.Busy then return end
+        Door.Cancelled = true
+        Door.status("Membatalkan perjalanan...")
+    end
+
+    safe(function()
+        local tab = makeTab("Teleport ID Door", "door-open", "fitur")
+        UI.DoorStatus = tab:Paragraph({ Title = "Status ID Door", Desc = Door.Status })
+        local target = box(tab, "Tujuan", true)
+        safe(function()
+            target:Input({
+                Title = "World tujuan",
+                Desc = "Kosong = world saat ini. Bisa juga WORLD:ID",
+                Value = Door.World,
+                Placeholder = "Contoh: NAMAWORLD",
+                Callback = function(text) Door.World = tostring(text or "") end,
+            })
+        end)
+        safe(function()
+            target:Input({
+                Title = "ID Door",
+                Desc = "ID pintu tujuan, mengikuti tulisan di game",
+                Value = Door.Id,
+                Placeholder = "Contoh: FARM1",
+                Callback = function(text) Door.Id = tostring(text or "") end,
+            })
+        end)
+        safe(function()
+            target:Button({
+                Title = "Teleport ke ID Door",
+                Desc = "Hentikan aktivitas otomatis, lalu masuk lewat pintu tujuan",
+                Callback = function() UI.later("doorTravel", Door.start) end,
+            })
+        end)
+        safe(function()
+            target:Button({ Title = "Batal", Callback = Door.cancel })
+        end)
+        tab:Paragraph({
+            Title = "Cara pakai",
+            Desc = "Isi world dan ID pintu yang sudah dipasang di game. Kosongkan world untuk memakai world ini. Setelah masuk, periksa lokasi kedatangan.",
+        })
+    end)
+end)() end
+
 -- ===== TAB: TITIK DROP (dipakai Pabrik dan Auto Farm) =====
 do (function()
     local DTab = makeTab("Titik Drop", "map-pin", "farm")
@@ -14827,83 +13698,6 @@ do (function()
             if UI.DropPointStatus and txt ~= UI.DropPointShown then
                 UI.DropPointShown = txt
                 pcall(function() UI.DropPointStatus:SetDesc(txt) end)
-            end
-            task.wait(1)
-        end
-    end)
-end)() end
-
--- ===== TAB: TITIK TAKE (Auto Take Block milik Auto Farm) =====
-do (function()
-    local TTab = makeTab("Titik Take", "map-pin", "farm")
-
-    safe(function()
-        UI.TakePointStatus = TTab:Paragraph({ Title = "Titik Take", Desc = "-" })
-    end)
-
-    local tBox = box(TTab, "Atur titik take block", true)
-
-    safe(function()
-        UI.TakeWorldInput = tBox:Input({
-            Title = "World take",
-            Desc = "Kosong = world ini | WORLD | WORLD:ID (masuk lewat pintu ID)",
-            Value = State.TakeWorld,
-            Placeholder = "STORAGE:1",
-            Callback = function(t) State.TakeWorld = tostring(t or "") end,
-        })
-    end)
-
-    safe(function()
-        tBox:Button({
-            Title = "Pakai posisi sekarang untuk take",
-            Desc = "Berdiri di dekat block yang mau diambil (boleh di world lain), lalu tekan",
-            Callback = function()
-                local x, y = Auto.here()
-                if not x then
-                    notify("Titik Take", "Kamu belum masuk world", 3)
-                    return
-                end
-                State.TakeX, State.TakeY = x, y
-                if not string.find(State.TakeWorld or "", ":", 1, true) then
-                    State.TakeWorld = Guard.worldName()
-                    if UI.TakeWorldInput then pcall(function() UI.TakeWorldInput:Set(State.TakeWorld) end) end
-                end
-                notify("Titik Take", ("Posisi take (%d,%d) di %s"):format(x, y, State.TakeWorld), 4)
-            end,
-        })
-    end)
-
-    safe(function()
-        tBox:Button({
-            Title = "Hapus posisi take",
-            Desc = "Take di titik kedatangan (pintu) saja",
-            Callback = function()
-                State.TakeX, State.TakeY = -1, -1
-                notify("Titik Take", "Posisi take dihapus", 3)
-            end,
-        })
-    end)
-
-    task.spawn(function()
-        while alive() do
-            local name, door = Auto.parseTakeTarget()
-            local here = Guard.worldName()
-            local point
-            if State.TakeX < 0 and not door and (name == "" or name == here) then
-                point = "belum diatur"
-            else
-                point = (name ~= "" and name or "world ini") .. (door and (" pintu " .. door) or "")
-                    .. (State.TakeX >= 0 and (" (" .. State.TakeX .. "," .. State.TakeY .. ")") or " (titik kedatangan)")
-            end
-            local txt = table.concat({
-                "Titik  : " .. point,
-                "Dipakai: Auto Farm (otomatis saat stok block <= " .. tostring(State.TakeBelow) .. ")",
-                ("Diambil: %d block"):format(State.Taken or 0),
-                "Catatan: jatuhkan block di titik ini, script akan memungutnya sendiri",
-            }, "\n")
-            if UI.TakePointStatus and txt ~= UI.TakePointShown then
-                UI.TakePointShown = txt
-                pcall(function() UI.TakePointStatus:SetDesc(txt) end)
             end
             task.wait(1)
         end
@@ -15166,7 +13960,7 @@ do (function()
                 end
                 local was = Hook.On
                 Hook.On = true
-                Hook.send("test", "Tes notifikasi dari Zekio Supreme Premium")
+                Hook.send("test", "Tes notifikasi dari Zekio supreme TEST")
                 Hook.On = was
                 notify("Discord", "Pesan tes masuk antrian", 3)
             end,
@@ -15202,52 +13996,36 @@ end)() end
 ---------------------------------------------------------------------
 -- INIT
 ---------------------------------------------------------------------
--- All controls are registered before restoring saved toggles or dropdowns.
-Premium.EngineReady=true
 -- Thread pekerjaan UI: dibuat di sini (sama seperti thread status yang terbukti bisa mengubah UI).
 -- Callback tombol / event game di sebagian executor tidak punya izin mengubah dropdown.
 do
     task.spawn(function()
         while alive() do
             local ok, err = pcall(UI.runJobs)
-            if not ok then warn("[Zekio Supreme Premium] UI runner: " .. tostring(err)) end
+            if not ok then warn("[Zekio supreme TEST] UI runner: " .. tostring(err)) end
             task.wait(0.1)
         end
     end)
 end
 
 task.spawn(function()
-    local ok, err = xpcall(function()
-        reconnect("Zekio Supreme Premium P10")
-        if not alive() then return end
-        Premium.ConnectionError = nil
-        if Config.saved("Penjaga", "On") == true then
-            if UI.GuardToggle then pcall(function() UI.GuardToggle:Set(true) end) end
-            if not Guard.On then Guard.set(true) end
-        end
-        Config.start()
-        Rejoin.startup(reconnect)
-    end, function(message)
-        if debug and type(debug.traceback) == "function" then return debug.traceback(tostring(message), 2) end
-        return tostring(message)
-    end)
-    if not ok and alive() then
-        Premium.ConnectionError = tostring(err):sub(1, 1000)
-        Session.Report("Gagal menghubungkan data game: " .. Premium.ConnectionError
-            .. "\nCoba tombol Hubungkan ke game pada tab Koneksi.")
-        warn("[Zekio Premium koneksi] " .. tostring(err))
+    reconnect("Zekio supreme TEST v5.2")
+    -- Penjaga dari config dinyalakan setelah data pemain ketemu
+    -- (supaya pemain yang sudah ada dicatat dulu)
+    if Config.saved("Penjaga", "On") == true and alive() then
+        if UI.GuardToggle then pcall(function() UI.GuardToggle:Set(true) end) end
+        if not Guard.On then Guard.set(true) end
     end
+    Config.start()
+    -- habis rejoin server: lanjutkan aktivitas sebelumnya
+    Rejoin.startup(reconnect)
 end)
 
 task.spawn(function()
     while alive() do
-        if not State.Running then updateStatus() end
+        updateStatus()
         Auto.updateClearStatus()
         Auto.updateFarmerStatus()
-        Premium.UpdateSummary(("World: %s\nFarm: %s | Farmer: %s\nPabrik: %s | Dirt Farm: %s\nClear: %s | Vending: %s"):format(
-            Guard.worldName()~="" and Guard.worldName() or "belum masuk world",State.Running and "Jalan" or "Berhenti",
-            Farmer.Running and "Jalan" or "Berhenti",Pabrik.Running and tostring(Pabrik.Phase or "Jalan") or "Berhenti",
-            Build.Running and "Jalan" or "Berhenti",Clear.Running and "Jalan" or "Berhenti",Vend.Running and "Jalan" or "Berhenti"))
         updateSpamStatus()
         if UI.ConfigStatus and Config.Status ~= Config.Shown then
             Config.Shown = Config.Status
@@ -15272,9 +14050,8 @@ end)
 -- CLEANUP (otomatis saat script dijalankan ulang)
 ---------------------------------------------------------------------
 Session.Cleanup = function()
-    if Session.Closed then return end
-    Session.Closed=true
     Session.CloseBoot()
+    if Session.DoorTravel then Session.DoorTravel.cancel() end
     State.Running = false
     Clear.Running = false
     Farmer.Running = false
@@ -15309,17 +14086,31 @@ Session.Cleanup = function()
     pcall(function() Window:Destroy() end)
 end
 
-Session.Ready=true
+Session.Ready = true
 Session.CloseBoot()
-Premium.AttachGrid(GridGui)
-FlyPad.DisplayOrder=Premium.Gui.DisplayOrder+2
-Premium.SetEngineReady()
-
+if I18N.Ask then
+    task.defer(function()
+        if not alive() then return end
+        pcall(function()
+            local function pick(lang)
+                if lang == I18N.Saved then return end
+                I18N.Saved = lang
+                Config.save(true)
+                notify("Bahasa / Language", "Execute ulang untuk ganti bahasa / Re-execute to apply", 5)
+            end
+            WindUI:Popup({
+                Title = "Bahasa / Language",
+                Content = "Menu sudah terbuka. Pilih bahasa untuk execute berikutnya.",
+                Buttons = {
+                    { Title = "Indonesia", Callback = function() pick("id") end },
+                    { Title = "English", Callback = function() pick("en") end },
+                },
+            })
+        end)
+    end)
+end
 end, function(message)
     if debug and type(debug.traceback) == "function" then return debug.traceback(tostring(message), 2) end
     return tostring(message)
 end)
-if not startupOk and alive() then Session.FailStartup(startupError) end
-
-end)
-return Premium
+if not startupOk then Session.FailStartup(startupError) end
