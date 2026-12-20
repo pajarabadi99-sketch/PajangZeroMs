@@ -1,4 +1,4 @@
--- ZEKIO SUPREME LITE v6.0
+-- JanG Growblox Lite v6.1
 -- Integrated into the user's original script: custom WindUI theme, dashboard tab,
 -- resizable window, and throttled watermark updates. Original feature tabs retained.
 -- WindUI 1.6.66 is pinned below in the original loader.
@@ -18,7 +18,7 @@ end
 -- terlihat meskipun jendela utama belum berhasil dibuat.
 do (function()
     local gui, label
-    local stage, stageAt = "Memulai ZEKIO SUPREME LITE v6", os.clock()
+    local stage, stageAt = "Memulai JanG Growblox Lite v6.1", os.clock()
     function Session.GuiParent(fallback)
         if not fallback then
             local p = game:GetService("Players").LocalPlayer
@@ -61,11 +61,11 @@ do (function()
                 close.MouseButton1Click:Connect(function() Session.CloseBoot() end)
             end)
         end
-        if label then pcall(function() label.Text = "ZEKIO SUPREME LITE v6\n" .. tostring(message):sub(1, 1100) end) end
+        if label then pcall(function() label.Text = "JanG GROWBLOX LITE v6.1\n" .. tostring(message):sub(1, 1100) end) end
     end
     function Session.Report(message)
         stage, stageAt = tostring(message), os.clock()
-        warn("[Zekio TEST startup] " .. stage)
+        warn("[JanG Startup] " .. stage)
         draw(stage)
     end
     function Session.CloseBoot()
@@ -346,7 +346,7 @@ local Shared = (function()
             text.Size, text.Position = UDim2.new(0.9, 0, 0.55, 0), UDim2.new(0.05, 0, 0.4, 0)
             text.BackgroundColor3, text.TextColor3 = Color3.fromRGB(20, 22, 29), Color3.new(1, 1, 1)
             text.TextWrapped, text.TextSize = true, 15
-            text.Text = "ZEKIO TEST STARTUP r10\n" .. message:sub(1, 1400) .. "\nKirim screenshot kotak ini."
+            text.Text = "JanG STARTUP\n" .. message:sub(1, 1400) .. "\nKirim screenshot kotak ini."
             text.Parent = gui
         end)
         if boot.EmptyRemotes then boot.EmptyRemotes:Destroy() end
@@ -459,7 +459,7 @@ local Misc = {
     UpHeld = false,   -- tombol ▲ di layar ditahan
     DownHeld = false, -- tombol ▼ di layar ditahan
     CustomName = true,          -- watermark nama (selalu aktif, mati hanya saat script ditutup)
-    NameText = "ZEKIO SUPREME",  -- teks watermark
+    NameText = "JanG",  -- teks watermark
 }
 
 -- Auto Clear World
@@ -705,7 +705,7 @@ function UI.runJobs()
         if job and now >= job.at then
             UI.Jobs[key] = nil
             local ok, err = pcall(job.fn)
-            if not ok then warn("[ZEKIO SUPREME] UI job " .. tostring(key) .. ": " .. tostring(err)) end
+            if not ok then warn("[JanG] UI job " .. tostring(key) .. ": " .. tostring(err)) end
         end
     end
 end
@@ -1036,7 +1036,7 @@ I18N.EN = {
     ["Isi URL webhook dulu"] = "Fill in the webhook URL first",
     ["Pesan tes masuk antrian"] = "Test message queued",
     ["URL webhook tidak valid"] = "Invalid webhook URL",
-    ["Tes notifikasi dari Zekio supreme TEST"] = "Test notification from Zekio supreme TEST",
+    ["Tes notifikasi dari JanG"] = "Test notification from JanG",
     -- pilihan dropdown
     ["Kiri → Kanan"] = "Left → Right", ["Semua pemain"] = "All players", ["Semua"] = "All",
     ["Depan"] = "Front", ["Break saja"] = "Break only", ["Place saja"] = "Place only",
@@ -1610,7 +1610,7 @@ do (function()
                     Hook.Status = "Executor tidak punya fungsi request"
                 else
                     local body = HttpService:JSONEncode({
-                        username = "ZEKIO SUPREME",
+                        username = "JanG",
                         content = ("**[%s]** %s"):format(LocalPlayer.Name, text),
                     })
                     local ok, res = pcall(req, {
@@ -2163,7 +2163,7 @@ function UI.checkInventory(force, silent)
     if UI.RefInfo then pcall(function() UI.RefInfo:SetDesc(refsText()) end) end
     local why = Refs.InvError or UI.DropErr
     if why then
-        warn("[ZEKIO SUPREME] inventori: " .. tostring(why))
+        warn("[JanG] inventori: " .. tostring(why))
         if force and not silent then notify("Inventori", tostring(why), 6) end
     end
     return ok and why == nil, why
@@ -2279,7 +2279,7 @@ local function sendSetTile(layer, x, y, id)
         local ok, result, reason = pcall(Refs.SetTile, layer, x, y, id, false, false)
         if ok and result == false then return false, reason or "fungsi place game menolak aksi" end
         if ok then return true end
-        warn("[ZEKIO SUPREME] setTile game gagal, pakai remote langsung: " .. tostring(result))
+        warn("[JanG] setTile game gagal, pakai remote langsung: " .. tostring(result))
     end
     if NetOk and type(Net) == "table" and type(Net.tile) == "table" then
         -- sama seperti game: layer 1 = fg, 2 = bg
@@ -3693,7 +3693,7 @@ local function startFarm()
             return tostring(message)
         end)
         if not ok and alive() and State.RunId == runId then
-            warn("[Zekio TEST Farm] " .. tostring(err))
+            warn("[JanG Farm] " .. tostring(err))
             stopFarm("Farm error: " .. tostring(err))
         end
     end)
@@ -5505,7 +5505,7 @@ local function startClear()
     task.spawn(function()
         local ok, e = pcall(clearLoop)
         if not ok then
-            warn("[ZEKIO SUPREME] Auto Clear error: " .. tostring(e))
+            warn("[JanG] Auto Clear error: " .. tostring(e))
             if Clear.Running then stopClear("Error: " .. tostring(e)) end
         end
     end)
@@ -6865,7 +6865,7 @@ local function startFarmer()
     task.spawn(function()
         local ok, e = pcall(farmerLoop)
         if not ok then
-            warn("[ZEKIO SUPREME] Farmer error: " .. tostring(e))
+            warn("[JanG] Farmer error: " .. tostring(e))
             if Farmer.Running then stopFarmer("Error: " .. tostring(e)) end
         end
     end)
@@ -7069,7 +7069,7 @@ local function startSpliceRoam()
     task.spawn(function()
         local ok, e = pcall(spliceRoamLoop, id)
         if not ok then
-            warn("[ZEKIO SUPREME] Splice error: " .. tostring(e))
+            warn("[JanG] Splice error: " .. tostring(e))
             if Splice.Running and Splice.stop then Splice.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -7512,7 +7512,7 @@ local function pabrikBreak(o)
     Pabrik.CollectReason = nil
     Pabrik.Status = "Break " .. itemName(o.block) .. " di posisi pabrik"
     local ok, e = pcall(farmLoop, id)
-    if not ok then warn("[ZEKIO SUPREME] Pabrik break error: " .. tostring(e)) end
+    if not ok then warn("[JanG] Pabrik break error: " .. tostring(e)) end
     State.Running = false
     State.Override = nil
     State.Quiet = false
@@ -7982,7 +7982,7 @@ function Pabrik.start()
     task.spawn(function()
         local ok, e = pcall(pabrikLoop, id)
         if not ok then
-            warn("[ZEKIO SUPREME] Pabrik error: " .. tostring(e))
+            warn("[JanG] Pabrik error: " .. tostring(e))
             if Pabrik.Running then Pabrik.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -8678,7 +8678,7 @@ function Vend.start()
     task.spawn(function()
         local ok, e = pcall(vendLoop, id)
         if not ok then
-            warn("[ZEKIO SUPREME] Vending error: " .. tostring(e))
+            warn("[JanG] Vending error: " .. tostring(e))
             if Vend.Running then Vend.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -9435,7 +9435,7 @@ function Build.breakSession(o)
     end)
     Build.Status = ("Break %s di posisi break Dirt Farm (%d,%d)"):format(itemName(o.block), Build.BreakX, Build.BreakY)
     local ok, e = pcall(farmLoop, id)
-    if not ok then warn("[ZEKIO SUPREME] Break Dirt Farm error: " .. tostring(e)) end
+    if not ok then warn("[JanG] Break Dirt Farm error: " .. tostring(e)) end
     State.Running = false
     State.Override = nil
     State.Quiet = false
@@ -9821,7 +9821,7 @@ function Build.start()
     task.spawn(function()
         local ok, e = pcall(buildLoop, id)
         if not ok then
-            warn("[ZEKIO SUPREME] Bangun Dirt Farm error: " .. tostring(e))
+            warn("[JanG] Bangun Dirt Farm error: " .. tostring(e))
             if Build.Running then Build.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -9941,7 +9941,7 @@ task.spawn(function()
 end)
 
 ---------------------------------------------------------------------
--- WATERMARK NAMA ZEKIO SUPREME (hanya di layar sendiri)
+-- WATERMARK NAMA JanG (hanya di layar sendiri)
 ---------------------------------------------------------------------
 -- Nama asli (huruf gambar "BitmapText") disembunyikan, diganti teks beranimasi:
 -- warna gradient mengalir + denyut halus. Pemain lain tetap melihat nama asli.
@@ -10384,13 +10384,13 @@ flyButton("▼", 40, function(v) Misc.DownHeld = v end)
 -- UI WINDUI
 ---------------------------------------------------------------------
 -- Bahasa tersimpan dipakai langsung. Pilihan bahasa tidak menahan pembuatan menu.
-Session.Report("Membuat dashboard ZEKIO SUPREME LITE v6")
+Session.Report("Membuat dashboard JanG LITE v6.1")
 
 -- Tema gelap khusus: palet dibuat sekali saat startup, bukan dianimasikan per frame.
-local ZekioThemeName = "Zekio Midnight"
+local JanGThemeName = "JanG Midnight"
 local themeOk = pcall(function()
     WindUI:AddTheme({
-        Name = ZekioThemeName,
+        Name = JanGThemeName,
         Accent = Color3.fromRGB(66, 210, 157),
         Background = Color3.fromRGB(13, 19, 31),
         Outline = Color3.fromRGB(47, 65, 88),
@@ -10400,17 +10400,17 @@ local themeOk = pcall(function()
         Icon = Color3.fromRGB(145, 189, 190),
     })
 end)
-if not themeOk then ZekioThemeName = "Dark" end
+if not themeOk then JanGThemeName = "Dark" end
 
 local Window = I18N.wrap(WindUI:CreateWindow({
-    Title = "ZEKIO SUPREME",
+    Title = "JanG",
     Icon = "sprout",
-    Author = "LITE EDITION | v6.0",
+    Author = "GROWBLOX LITE | v6.1",
     Folder = "ZekioSupremeTest", -- tetap sama agar config lama tetap terbaca
     Size = UDim2.fromOffset(710, 470),
     MinSize = Vector2.new(560, 360),
     MaxSize = Vector2.new(850, 650),
-    Theme = ZekioThemeName,
+    Theme = JanGThemeName,
     NewElements = true,
     Resizable = true,
     Transparent = false,
@@ -10424,7 +10424,7 @@ Session.MenuCreated = true
 Session.StartupWindow = Window
 pcall(function()
     if type(Window.Tag) == "function" then
-        Window:Tag({ Title = "LITE v6.0", Color = Color3.fromRGB(66, 210, 157), Border = true })
+        Window:Tag({ Title = "JanG LITE v6.1", Color = Color3.fromRGB(66, 210, 157), Border = true })
     end
 end)
 pcall(function() if type(Window.Open) == "function" then Window:Open() end end)
@@ -10433,7 +10433,7 @@ Session.Report("Menu dibuat; menyiapkan tab")
 -- Cadangan PC: kalau tombol susah dicari, tekan Insert.
 pcall(function()
     Window:EditOpenButton({
-        Title = "ZEKIO SUPREME",
+        Title = "JanG",
         Icon = "sprout",
         Draggable = true,
         OnlyMobile = false,
@@ -10443,7 +10443,7 @@ end)
 -- Kalau 1 elemen error, tab lain tetap dibuat
 local function safe(fn)
     local ok, err = pcall(fn)
-    if not ok then warn("[ZEKIO SUPREME] UI error: " .. tostring(err)) end
+    if not ok then warn("[JanG] UI error: " .. tostring(err)) end
 end
 
 -- Sidebar dikelompokkan: grup utama bisa dibuka / ditutup (isinya tab-tab)
@@ -10460,11 +10460,13 @@ for _, g in ipairs({
     if ok and type(sec) == "table" and type(sec.Tab) == "function" then Groups[g.key] = sec end
 end
 
+local TabRegistry = {}
 local function makeTab(title, icon, group)
     local parent = (group and Groups[group]) or Window
     local ok, tab = pcall(function() return parent:Tab({ Title = title, Icon = icon }) end)
-    if ok and tab then return tab end
-    return Window:Tab({ Title = title })
+    if not (ok and tab) then tab = Window:Tab({ Title = title }) end
+    TabRegistry[title] = tab
+    return tab
 end
 
 -- Kotak di dalam tab yang bisa dibuka / ditutup (supaya tab tidak terlihat penuh).
@@ -10479,29 +10481,146 @@ local function box(tab, title, opened)
 end
 local Box = {}
 
--- ===== TAB: DASHBOARD =====
--- Ringkasan hanya membaca state lokal yang sudah dimiliki script; tidak menambah remote/game hooks.
+-- ===== TAB: JANG DASHBOARD =====
+-- Dashboard ringkas dengan layout group/card WindUI. Semua data diambil dari
+-- state lokal yang sudah tersedia; dashboard tidak membuat remote/game hook baru.
+local function selectDashboardTab(name)
+    local tab = TabRegistry[name]
+    if tab and type(tab.Select) == "function" then
+        pcall(function() tab:Select() end)
+    end
+end
+
+-- Fall back to the parent tab/section if a particular WindUI build lacks Group.
+local function makeHomeGroup(parent)
+    local ok, group = pcall(function() return parent:Group({}) end)
+    return (ok and group) or parent
+end
+
+local function makeHomeCard(parent, title, desc)
+    local ok, card = pcall(function()
+        return parent:Section({
+            Title = title, Desc = desc,
+            Box = true, BoxBorder = true, Opened = true,
+        })
+    end)
+    return (ok and card) or parent
+end
+
 local HomeTab = makeTab("Dashboard", "layout-dashboard")
-local HomeOverview = box(HomeTab, "Live Overview", true)
-local HomePerformance = box(HomeTab, "Session Performance", true)
-local HomeActivity = box(HomeTab, "Feature Activity", true)
 
 safe(function()
-    UI.HomeOverview = HomeOverview:Paragraph({
-        Title = "ZEKIO SUPREME | CONTROL CENTER",
-        Desc = "Dashboard siap. Hubungkan ke game untuk membaca world dan inventory.",
+    HomeTab:Section({
+        Title = "JanG  /  GROWBLOX CONTROL DESK",
+        TextSize = 24,
+        FontWeight = Enum.FontWeight.Bold,
+    })
+    HomeTab:Section({
+        Title = "LITE EDITION  •  LIVE SESSION OVERVIEW",
+        TextSize = 13,
+        TextTransparency = 0.2,
+        FontWeight = Enum.FontWeight.Medium,
+    })
+end)
+
+safe(function()
+    HomeTab:Paragraph({
+        Title = "WELCOME TO JanG",
+        Desc = "Panel kontrol Growblox kamu. Pantau world, sesi, dan modul dari satu tempat.",
+        Color = Color3.fromRGB(24, 57, 66),
+    })
+end)
+
+-- Tombol pintasan dibuat horizontal agar dashboard tidak menjadi daftar panjang.
+local HomeQuick = makeHomeGroup(HomeTab)
+safe(function()
+    HomeQuick:Button({
+        Title = "OPEN FARM",
+        Desc = "Auto Farm & block",
+        Icon = "sprout",
+        Color = Color3.fromRGB(31, 125, 91),
+        Justify = "Center",
+        Callback = function() selectDashboardTab("Farm") end,
+    })
+    HomeQuick:Space()
+    HomeQuick:Button({
+        Title = "OPEN FARMER",
+        Desc = "Harvest & plant",
+        Icon = "leaf",
+        Color = Color3.fromRGB(44, 105, 141),
+        Justify = "Center",
+        Callback = function() selectDashboardTab("Farmer") end,
+    })
+    HomeQuick:Space()
+    HomeQuick:Button({
+        Title = "OPEN VENDING",
+        Desc = "Stock & collect",
+        Icon = "store",
+        Color = Color3.fromRGB(107, 78, 151),
+        Justify = "Center",
+        Callback = function() selectDashboardTab("Vending") end,
+    })
+end)
+
+safe(function() HomeTab:Space({ Columns = 2 }) end)
+
+local HomeInfoGroup = makeHomeGroup(HomeTab)
+local HomeWorldCard = makeHomeCard(HomeInfoGroup, "WORLD SNAPSHOT", "Player & connection status")
+local HomeSessionCard
+safe(function()
+    HomeInfoGroup:Space()
+    HomeSessionCard = makeHomeCard(HomeInfoGroup, "SESSION PERFORMANCE", "Live counters for this session")
+end)
+
+safe(function()
+    UI.HomeOverview = HomeWorldCard:Paragraph({
+        Title = "WORLD STATUS",
+        Desc = "Belum terhubung ke world.",
+        Color = Color3.fromRGB(20, 52, 62),
     })
 end)
 safe(function()
-    UI.HomePerformance = HomePerformance:Paragraph({
+    UI.HomePerformance = HomeSessionCard:Paragraph({
         Title = "SESSION METRICS",
-        Desc = "Cycles: 0 | Placed: 0 | Broken: 0 | Collected: 0",
+        Desc = "Cycles 0   •   Placed 0   •   Broken 0\nCollected 0   •   Dropped 0",
+        Color = Color3.fromRGB(31, 49, 78),
+    })
+end)
+
+safe(function() HomeTab:Space({ Columns = 2 }) end)
+
+local HomeActivityGroup = makeHomeGroup(HomeTab)
+local HomeModuleCard = makeHomeCard(HomeActivityGroup, "MODULE MONITOR", "Status aktivitas yang berjalan")
+local HomeInfoCard
+safe(function()
+    HomeActivityGroup:Space()
+    HomeInfoCard = makeHomeCard(HomeActivityGroup, "QUICK NAVIGATION", "Buka panel fitur lainnya")
+end)
+safe(function()
+    UI.HomeActivity = HomeModuleCard:Paragraph({
+        Title = "ACTIVE MODULES",
+        Desc = "Farm OFF  •  Clear OFF  •  Farmer OFF\nSplice OFF  •  Factory OFF  •  Vending OFF  •  Build OFF",
+        Color = Color3.fromRGB(49, 43, 76),
     })
 end)
 safe(function()
-    UI.HomeActivity = HomeActivity:Paragraph({
-        Title = "ACTIVE MODULES",
-        Desc = "Farm: OFF | Clear: OFF | Farmer: OFF | Splice: OFF | Factory: OFF",
+    HomeInfoCard:Button({
+        Title = "WORLD & DROP POINT",
+        Desc = "Dirt Farm, Clear World, dan Titik Drop",
+        Icon = "map-pin",
+        Justify = "Center",
+        Callback = function()
+            selectDashboardTab("Dirt Farm")
+            if not TabRegistry["Dirt Farm"] then selectDashboardTab("Titik Drop") end
+        end,
+    })
+    HomeInfoCard:Space()
+    HomeInfoCard:Button({
+        Title = "TOOLS & SETTINGS",
+        Desc = "Stats, inventory, security, and settings",
+        Icon = "settings",
+        Justify = "Center",
+        Callback = function() selectDashboardTab("Statistik") end,
     })
 end)
 
@@ -10510,18 +10629,18 @@ local function updateHomeDashboard()
     local x, y = Auto.here()
     local position = (x ~= nil and y ~= nil) and (tostring(x) .. ", " .. tostring(y)) or "-"
     local overview = table.concat({
-        "World       : " .. tostring(worldName),
-        "Position    : " .. position,
-        "Connection  : " .. (Refs.World and "CONNECTED" or "WAITING"),
-        "Selected ID : " .. tostring(State.SelectedId or "-"),
-        "Collect     : " .. tostring(State.CollectMode),
+        "CONNECTION  " .. (Refs.World and "● CONNECTED" or "○ WAITING"),
+        "WORLD       " .. tostring(worldName),
+        "POSITION    " .. position,
+        "SELECTED ID " .. tostring(State.SelectedId or "-"),
+        "COLLECT     " .. tostring(State.CollectMode),
     }, "\n")
     if UI.HomeOverview and overview ~= UI.HomeOverviewShown then
         UI.HomeOverviewShown = overview
         pcall(function() UI.HomeOverview:SetDesc(overview) end)
     end
 
-    local metrics = ("Cycles: %d | Placed: %d | Broken: %d | Collected: %d | Dropped: %d"):format(
+    local metrics = ("CYCLES  %d   •   PLACED  %d   •   BROKEN  %d\nCOLLECTED  %d   •   DROPPED  %d"):format(
         tonumber(State.Cycles) or 0, tonumber(State.Placed) or 0,
         tonumber(State.Broken) or 0, tonumber(State.Collected) or 0,
         tonumber(State.Dropped) or 0)
@@ -10531,14 +10650,14 @@ local function updateHomeDashboard()
     end
 
     local modules = table.concat({
-        "Farm: " .. (State.Running and "ON" or "OFF"),
-        "Clear: " .. (Clear.Running and "ON" or "OFF"),
-        "Farmer: " .. (Farmer.Running and "ON" or "OFF"),
-        "Splice: " .. (Splice.Running and "ON" or "OFF"),
-        "Factory: " .. (Pabrik.Running and "ON" or "OFF"),
-        "Vending: " .. (Vend.Running and "ON" or "OFF"),
-        "Build: " .. (Build.Running and "ON" or "OFF"),
-    }, " | ")
+        "FARM  " .. (State.Running and "● ON" or "○ OFF"),
+        "CLEAR  " .. (Clear.Running and "● ON" or "○ OFF"),
+        "FARMER  " .. (Farmer.Running and "● ON" or "○ OFF"),
+        "SPLICE  " .. (Splice.Running and "● ON" or "○ OFF"),
+        "FACTORY  " .. (Pabrik.Running and "● ON" or "○ OFF"),
+        "VENDING  " .. (Vend.Running and "● ON" or "○ OFF"),
+        "BUILD  " .. (Build.Running and "● ON" or "○ OFF"),
+    }, "   |   ")
     if UI.HomeActivity and modules ~= UI.HomeActivityShown then
         UI.HomeActivityShown = modules
         pcall(function() UI.HomeActivity:SetDesc(modules) end)
@@ -11249,7 +11368,7 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
         Guard.BackText = nil
         task.spawn(function()
             local ok, err = pcall(resumeAll, saved, token)
-            if not ok then warn("[ZEKIO SUPREME] Penjaga lanjut error: " .. tostring(err)) end
+            if not ok then warn("[JanG] Penjaga lanjut error: " .. tostring(err)) end
             if Guard.Token == token and Guard.Mode == "back" then
                 Guard.Mode, Guard.Saved, Guard.BackText = "idle", nil, nil
             end
@@ -11487,7 +11606,7 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
         while alive() do
             local here = (Guard.Mode ~= "away" and Guard.Mode ~= "out") and playersHere() or {}
             local ok, err = pcall(Guard.tick, here)
-            if not ok then warn("[ZEKIO SUPREME] Penjaga error: " .. tostring(err)) end
+            if not ok then warn("[JanG] Penjaga error: " .. tostring(err)) end
             Guard.updateStatus(here)
             task.wait(0.5)
         end
@@ -12981,7 +13100,7 @@ do (function()
             return Vend.labels(m)
         end)
         if not ok then
-            warn("[ZEKIO SUPREME] daftar item vending error: " .. tostring(labels))
+            warn("[JanG] daftar item vending error: " .. tostring(labels))
             return 0, "error: " .. tostring(labels)
         end
         local info = ("tas %d | drop %d | vending %d"):format(st.inv, st.drop, st.vend)
@@ -12994,7 +13113,7 @@ do (function()
             end)
             if not okR then
                 Vend.ItemSig = nil
-                warn("[ZEKIO SUPREME] refresh dropdown item vending gagal: " .. tostring(errR))
+                warn("[JanG] refresh dropdown item vending gagal: " .. tostring(errR))
                 notify("Vending", "Daftar item gagal dimuat: " .. tostring(errR), 6)
                 return
             end
@@ -14061,7 +14180,7 @@ do (function()
                 end
                 local was = Hook.On
                 Hook.On = true
-                Hook.send("test", "Tes notifikasi dari Zekio supreme TEST")
+                Hook.send("test", "Tes notifikasi dari JanG")
                 Hook.On = was
                 notify("Discord", "Pesan tes masuk antrian", 3)
             end,
@@ -14094,6 +14213,8 @@ do (function()
 end)() end
 
 
+pcall(function() if HomeTab and type(HomeTab.Select) == "function" then HomeTab:Select() end end)
+
 ---------------------------------------------------------------------
 -- INIT
 ---------------------------------------------------------------------
@@ -14103,14 +14224,14 @@ do
     task.spawn(function()
         while alive() do
             local ok, err = pcall(UI.runJobs)
-            if not ok then warn("[ZEKIO SUPREME] UI runner: " .. tostring(err)) end
+            if not ok then warn("[JanG] UI runner: " .. tostring(err)) end
             task.wait(0.1)
         end
     end)
 end
 
 task.spawn(function()
-    reconnect("ZEKIO SUPREME LITE v6")
+    reconnect("JanG Growblox Lite v6.1")
     -- Penjaga dari config dinyalakan setelah data pemain ketemu
     -- (supaya pemain yang sudah ada dicatat dulu)
     if Config.saved("Penjaga", "On") == true and alive() then
