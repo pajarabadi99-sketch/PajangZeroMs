@@ -1,4 +1,4 @@
--- Zekio Supreme v6.2
+-- Zekio Supreme v6.3
 -- Integrated into the user's original script: custom WindUI theme, dashboard tab,
 -- resizable window, and throttled watermark updates. Original feature tabs retained.
 -- WindUI 1.6.66 is pinned below in the original loader.
@@ -18,7 +18,7 @@ end
 -- terlihat meskipun jendela utama belum berhasil dibuat.
 do (function()
     local gui, label
-    local stage, stageAt = "Memulai Zekio Supreme v6.2", os.clock()
+    local stage, stageAt = "Memulai Zekio Supreme v6.3", os.clock()
     function Session.GuiParent(fallback)
         if not fallback then
             local p = game:GetService("Players").LocalPlayer
@@ -61,7 +61,7 @@ do (function()
                 close.MouseButton1Click:Connect(function() Session.CloseBoot() end)
             end)
         end
-        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.2\n" .. tostring(message):sub(1, 1100) end) end
+        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.3\n" .. tostring(message):sub(1, 1100) end) end
     end
     function Session.Report(message)
         stage, stageAt = tostring(message), os.clock()
@@ -418,6 +418,8 @@ end)()
 ---------------------------------------------------------------------
 local State = {
     FastPnb = false,
+    PlaceArea = {}, BreakArea = {}, CollectArea = {},
+    TakeGems = true, TakeSeed = true, TakeBlock = true,
     Running = false,
     Mode = "Place + Break",       -- "Place + Break" | "Break saja" | "Place saja"
     PlaceMs = 250,                -- jeda setelah tiap place
@@ -1522,7 +1524,7 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
 end)() end
 
 Config.add("Farm", State, {
-    "Mode", "FastPnb", "PlaceMs", "BreakMs", "AfterBreakMs", "HitsOverride", "SelectedId", "Offsets",
+    "Mode", "FastPnb", "PlaceArea", "BreakArea", "CollectArea", "TakeGems", "TakeSeed", "TakeBlock", "PlaceMs", "BreakMs", "AfterBreakMs", "HitsOverride", "SelectedId", "Offsets",
     "CalibX", "CalibY", "AntiAfk", "MutePunch", "Visual", "LiteMode", "AutoCollect", "MultiTarget",
     "CollectAround", "CollectRadius", "CollectMode",
 })
@@ -2248,7 +2250,14 @@ end
 -- Tile, block & mode PNB yang dipakai sekarang (Pabrik memakai miliknya sendiri)
 local function farmOffsets()
     local o = State.Override
-    return (o and o.offsets) or State.Offsets
+    if o and o.offsets then return o.offsets end
+    if not (next(State.PlaceArea) or next(State.BreakArea) or next(State.CollectArea)) then return State.Offsets end
+    local all = {}
+    for _, area in ipairs({ next(State.PlaceArea) and State.PlaceArea or State.Offsets,
+        next(State.BreakArea) and State.BreakArea or State.Offsets, State.CollectArea }) do
+        for key in pairs(area) do all[key] = true end
+    end
+    return all
 end
 local function farmBlock()
     local o = State.Override
@@ -2881,6 +2890,7 @@ local nextDropScan = 0
 local function canTry(d, now)
     if not Drops.record(d) or d.taking or d.pending or d.display or d.n <= 0 then return false end
     if d.armed == false and d.id ~= 112 then return false end
+    if Drops.wanted and not Farmer.Running and not Drops.wanted(d) then return false end
     local fail = DropFailUntil[d.uid]
     return not (fail and now < fail)
 end
@@ -3504,20 +3514,53 @@ local function raymanAct(dir)
 end
 
 local Auto = {}
+-- Tile untuk satu aksi: area khusus kalau sudah disimpan, kalau belum pakai Grid.
+function Auto.areaTiles(name, px, py)
+    local o = State.Override
+    local area = State[name]
+    if (o and o.offsets) or not next(area) then area = (o and o.offsets) or State.Offsets end
+    local list = {}
+    for key in pairs(area) do
+        local dx, dy = string.match(key, "^(-?%d+),(-?%d+)$")
+        if dx then list[#list + 1] = { x = px + tonumber(dx), y = py + tonumber(dy) } end
+    end
+    table.sort(list, function(a, b)
+        if a.y ~= b.y then return a.y < b.y end
+        return a.x < b.x
+    end)
+    return list
+end
+
+-- Filter jenis item (mode collect Remote, saat PNB jalan).
+function Drops.wanted(d)
+    if State.CollectMode ~= "Remote" or not State.Running or State.Override then return true end
+    if d.id == 112 then return State.TakeGems end
+    local it = ItemDB[d.id]
+    if it and it.kind == "seed" then return State.TakeSeed end
+    return State.TakeBlock
+end
 -- PNB FAST: place & break jalan barengan, masing-masing dengan jeda sendiri.
 -- Tile yang masih ada item drop tidak di-place / dipukul.
 function Auto.fastPnb(runId, live)
     local world = Refs.World
     local nextPlace, nextHit, lastUi = 0, 0, 0
     local watch, hits, brokeWait, pendingBg = {}, {}, {}, {}
+    local lock -- tile yang sedang dipecah sampai selesai
     while live() and State.FastPnb and farmMode() == "Place + Break" do
         local px, py = getPlayerTile()
         if not px then stopFarm("Karakter tidak ditemukan (keluar world?)"); return end
-        local tiles, dirty = {}, false
-        for _, o in ipairs(sortedOffsets()) do
-            local t = { x = px + o.dx, y = py + o.dy }
-            tiles[#tiles + 1] = t
-            if not Drops.tileReady(t) then dirty = true end
+        local placeTiles = Auto.areaTiles("PlaceArea", px, py)
+        local breakTiles = Auto.areaTiles("BreakArea", px, py)
+        local tiles, dirty, seen = {}, false, {}
+        for _, list in ipairs({ placeTiles, breakTiles, Auto.areaTiles("CollectArea", px, py) }) do
+            for _, t in ipairs(list) do
+                local key = t.x .. "," .. t.y
+                if not seen[key] then
+                    seen[key] = true
+                    tiles[#tiles + 1] = t
+                    if not Drops.tileReady(t) then dirty = true end
+                end
+            end
         end
         if dirty then Drops.prepareWork(tiles, px, py, live) end
         if not live() then return end
@@ -3535,11 +3578,17 @@ function Auto.fastPnb(runId, live)
                     and canBreak(tileAt("bg", w.x, w.y)) or nil
             end
         end
-        if now >= nextHit then
-            for _, t in ipairs(tiles) do
-                local key = t.x .. "," .. t.y
-                if breakableAt(t.x, t.y) and Drops.tileReady(t)
-                    and (not PlacedAt[key] or now - PlacedAt[key] >= PLACE_GUARD) then
+        -- pilih 1 ubin dan tahan sampai pecah, baru pindah
+        if lock and not (breakableAt(lock.x, lock.y) and Drops.tileReady(lock)) then lock = nil end
+        if not lock then
+            for _, t in ipairs(breakTiles) do
+                if breakableAt(t.x, t.y) and Drops.tileReady(t) then lock = t; break end
+            end
+        end
+        if now >= nextHit and lock then
+            local t = lock
+            local key = t.x .. "," .. t.y
+            if not PlacedAt[key] or now - PlacedAt[key] >= PLACE_GUARD then
                     local fg, bg = tileAt("fg", t.x, t.y), tileAt("bg", t.x, t.y)
                     local r, why = tryBreak(t.x, t.y, nil, true, nil, live)
                     if why == "native-missing" or why == "punch-error" then stopFarm(State.LastAction); return end
@@ -3549,12 +3598,10 @@ function Auto.fastPnb(runId, live)
                         hits[key] = (hits[key] or 0) + 1
                         if hits[key] >= 80 then stopFarm("Tile tidak berubah setelah 80 pukulan"); return end
                     end
-                    break
-                end
             end
         end
         if live() and now >= nextPlace then
-            for _, t in ipairs(tiles) do
+            for _, t in ipairs(placeTiles) do
                 local key = t.x .. "," .. t.y
                 if pendingBg[key] and not canBreak(tileAt("bg", t.x, t.y)) then pendingBg[key] = nil end
                 if not pendingBg[key] and (not brokeWait[key] or now >= brokeWait[key]) and Drops.tileReady(t) then
@@ -3562,7 +3609,7 @@ function Auto.fastPnb(runId, live)
                     if why == "place-error" then stopFarm(State.LastAction); return end
                     if r == "habis" then
                         local any = false
-                        for _, b in ipairs(tiles) do any = any or breakableAt(b.x, b.y) end
+                        for _, b in ipairs(breakTiles) do any = any or breakableAt(b.x, b.y) end
                         if not any then stopFarm("Block di inventori habis"); return end
                         break
                     end
@@ -3604,7 +3651,8 @@ local function farmLoop(runId)
         local px, py = getPlayerTile()
         if not px then stopFarm("Karakter tidak ditemukan (keluar world?)"); return end
         local tiles = {}
-        for _, o in ipairs(sortedOffsets()) do tiles[#tiles + 1] = { x = px + o.dx, y = py + o.dy } end
+        tiles = Auto.areaTiles(doBreak and "BreakArea" or "PlaceArea", px, py)
+        local placeTiles = next(State.PlaceArea) and not State.Override and Auto.areaTiles("PlaceArea", px, py)
 
         if doBreak then
             local safe, reason = Drops.prepareWork(tiles, px, py, live)
@@ -3623,7 +3671,7 @@ local function farmLoop(runId)
 
         local acted, outOfBlock = false, false
         if doPlace then
-            for _, t in ipairs(tiles) do
+            for _, t in ipairs(placeTiles or tiles) do
                 if not live() then break end
                 local key = t.x .. "," .. t.y
                 if pendingBg[key] and (tileAt("fg", t.x, t.y) ~= 0 or not canBreak(tileAt("bg", t.x, t.y))) then
@@ -3642,7 +3690,7 @@ local function farmLoop(runId)
         end
 
         if doBreak and live() then
-            local K, nextI, active = math.clamp(math.floor(State.MultiTarget or 1), 1, 5), 1, {}
+            local K, nextI, active = math.clamp(math.floor(State.MultiTarget or 1), 1, 5), 1, {} -- 1 = selesai per ubin
             while live() do
                 while #active < K and nextI <= #tiles do
                     local t = tiles[nextI]
@@ -4817,7 +4865,7 @@ end
 function Drops.tileReady(t)
     if not Drops.list then return false, "Daftar drop belum terbaca; jeda break" end
     for _, d in ipairs(Drops.snapshot()) do
-        if d.n > 0 and not d.display and inTile(t, d.x, d.y) then return false, d end
+        if d.n > 0 and not d.display and inTile(t, d.x, d.y) and (not Drops.wanted or Drops.wanted(d)) then return false, d end
     end
     return true
 end
@@ -10571,7 +10619,7 @@ flyButton("▼", 40, function(v) Misc.DownHeld = v end)
 -- UI WINDUI
 ---------------------------------------------------------------------
 -- Bahasa tersimpan dipakai langsung. Pilihan bahasa tidak menahan pembuatan menu.
-Session.Report("Membuat dashboard Zekio Supreme v6.2")
+Session.Report("Membuat dashboard Zekio Supreme v6.3")
 
 -- Tema gelap khusus: palet dibuat sekali saat startup, bukan dianimasikan per frame.
 local ZekioThemeName = "Zekio Midnight"
@@ -10592,7 +10640,7 @@ if not themeOk then ZekioThemeName = "Dark" end
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "Zekio Supreme",
     Icon = "sprout",
-    Author = "SUPREME | v6.2",
+    Author = "SUPREME | v6.3",
     Folder = "ZekioSupremeTest", -- tetap sama agar config lama tetap terbaca
     Size = UDim2.fromOffset(710, 470),
     MinSize = Vector2.new(560, 360),
@@ -10611,7 +10659,7 @@ Session.MenuCreated = true
 Session.StartupWindow = Window
 pcall(function()
     if type(Window.Tag) == "function" then
-        Window:Tag({ Title = "Zekio Supreme v6.2", Color = Color3.fromRGB(66, 210, 157), Border = true })
+        Window:Tag({ Title = "Zekio Supreme v6.3", Color = Color3.fromRGB(66, 210, 157), Border = true })
     end
 end)
 pcall(function() if type(Window.Open) == "function" then Window:Open() end end)
@@ -10905,6 +10953,32 @@ safe(function()
         Callback = function(on) State.FastPnb = on end,
     })
 end)
+
+for _, a in ipairs({ { "PlaceArea", "Pasang" }, { "BreakArea", "Hancurkan" }, { "CollectArea", "Ambil" } }) do
+    safe(function()
+        Box.FarmCtl:Button({
+            Title = "Simpan Grid sebagai area " .. a[2],
+            Desc = "Pilih tile di Grid dulu. Grid kosong = hapus area khusus",
+            Callback = function()
+                local copy = {}
+                for key, v in pairs(State.Offsets) do copy[key] = v end
+                State[a[1]] = copy
+                notify("PNB", next(copy) and ("Area " .. a[2] .. " disimpan") or ("Area " .. a[2] .. " ikut Grid"), 3)
+            end,
+        })
+    end)
+end
+
+for _, a in ipairs({ { "TakeGems", "Gems" }, { "TakeSeed", "Seed" }, { "TakeBlock", "Block" } }) do
+    safe(function()
+        Box.FarmCtl:Toggle({
+            Title = "Ambil " .. a[2],
+            Desc = "Filter berlaku di mode collect Remote",
+            Value = State[a[1]],
+            Callback = function(on) State[a[1]] = on end,
+        })
+    end)
+end
 
 safe(function()
     Box.FarmCtl:Toggle({
@@ -14471,7 +14545,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    reconnect("Zekio Supreme v6.2")
+    reconnect("Zekio Supreme v6.3")
     -- Penjaga dari config dinyalakan setelah data pemain ketemu
     -- (supaya pemain yang sudah ada dicatat dulu)
     if Config.saved("Penjaga", "On") == true and alive() then
