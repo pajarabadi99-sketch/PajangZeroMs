@@ -3503,6 +3503,7 @@ local function raymanAct(dir)
     end
 end
 
+local Auto = {}
 -- PNB FAST: place & break jalan barengan, masing-masing dengan jeda sendiri.
 -- Tile yang masih ada item drop tidak di-place / dipukul.
 function Auto.fastPnb(runId, live)
@@ -3787,7 +3788,6 @@ end
 
 
 -- Fungsi untuk UI dikumpulkan di sini (Luau batasi 200 variabel per file)
-local Auto = {}
 do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
 ---------------------------------------------------------------------
 -- GERAK OTOMATIS (dipakai Clear World & Farmer)
