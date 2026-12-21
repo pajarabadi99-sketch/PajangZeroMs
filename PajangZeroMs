@@ -1,4 +1,4 @@
--- Zekio Supreme v6.3
+-- Zekio Supreme v6.4
 -- Integrated into the user's original script: custom WindUI theme, dashboard tab,
 -- resizable window, and throttled watermark updates. Original feature tabs retained.
 -- WindUI 1.6.66 is pinned below in the original loader.
@@ -18,7 +18,7 @@ end
 -- terlihat meskipun jendela utama belum berhasil dibuat.
 do (function()
     local gui, label
-    local stage, stageAt = "Memulai Zekio Supreme v6.3", os.clock()
+    local stage, stageAt = "Memulai Zekio Supreme v6.4", os.clock()
     function Session.GuiParent(fallback)
         if not fallback then
             local p = game:GetService("Players").LocalPlayer
@@ -61,7 +61,7 @@ do (function()
                 close.MouseButton1Click:Connect(function() Session.CloseBoot() end)
             end)
         end
-        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.3\n" .. tostring(message):sub(1, 1100) end) end
+        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.4\n" .. tostring(message):sub(1, 1100) end) end
     end
     function Session.Report(message)
         stage, stageAt = tostring(message), os.clock()
@@ -3546,6 +3546,7 @@ function Auto.fastPnb(runId, live)
     local nextPlace, nextHit, lastUi = 0, 0, 0
     local watch, hits, brokeWait, pendingBg = {}, {}, {}, {}
     local lock -- tile yang sedang dipecah sampai selesai
+    local turn = 1 -- giliran ubin: 1, 2, 3, ... lalu balik ke 1
     while live() and State.FastPnb and farmMode() == "Place + Break" do
         local px, py = getPlayerTile()
         if not px then stopFarm("Karakter tidak ditemukan (keluar world?)"); return end
@@ -3578,11 +3579,17 @@ function Auto.fastPnb(runId, live)
                     and canBreak(tileAt("bg", w.x, w.y)) or nil
             end
         end
-        -- pilih 1 ubin dan tahan sampai pecah, baru pindah
-        if lock and not (breakableAt(lock.x, lock.y) and Drops.tileReady(lock)) then lock = nil end
+        -- pecah bergiliran: ubin yang sudah diisi lagi menunggu gilirannya
+        if lock and not (breakableAt(lock.x, lock.y) and Drops.tileReady(lock)) then
+            lock = nil
+            turn += 1
+        end
         if not lock then
-            for _, t in ipairs(breakTiles) do
-                if breakableAt(t.x, t.y) and Drops.tileReady(t) then lock = t; break end
+            local n = #breakTiles
+            for step = 0, n - 1 do
+                local i = (turn - 1 + step) % n + 1
+                local t = breakTiles[i]
+                if breakableAt(t.x, t.y) and Drops.tileReady(t) then lock, turn = t, i; break end
             end
         end
         if now >= nextHit and lock then
@@ -10619,7 +10626,7 @@ flyButton("▼", 40, function(v) Misc.DownHeld = v end)
 -- UI WINDUI
 ---------------------------------------------------------------------
 -- Bahasa tersimpan dipakai langsung. Pilihan bahasa tidak menahan pembuatan menu.
-Session.Report("Membuat dashboard Zekio Supreme v6.3")
+Session.Report("Membuat dashboard Zekio Supreme v6.4")
 
 -- Tema gelap khusus: palet dibuat sekali saat startup, bukan dianimasikan per frame.
 local ZekioThemeName = "Zekio Midnight"
@@ -10640,7 +10647,7 @@ if not themeOk then ZekioThemeName = "Dark" end
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "Zekio Supreme",
     Icon = "sprout",
-    Author = "SUPREME | v6.3",
+    Author = "SUPREME | v6.4",
     Folder = "ZekioSupremeTest", -- tetap sama agar config lama tetap terbaca
     Size = UDim2.fromOffset(710, 470),
     MinSize = Vector2.new(560, 360),
@@ -10659,7 +10666,7 @@ Session.MenuCreated = true
 Session.StartupWindow = Window
 pcall(function()
     if type(Window.Tag) == "function" then
-        Window:Tag({ Title = "Zekio Supreme v6.3", Color = Color3.fromRGB(66, 210, 157), Border = true })
+        Window:Tag({ Title = "Zekio Supreme v6.4", Color = Color3.fromRGB(66, 210, 157), Border = true })
     end
 end)
 pcall(function() if type(Window.Open) == "function" then Window:Open() end end)
@@ -14545,7 +14552,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    reconnect("Zekio Supreme v6.3")
+    reconnect("Zekio Supreme v6.4")
     -- Penjaga dari config dinyalakan setelah data pemain ketemu
     -- (supaya pemain yang sudah ada dicatat dulu)
     if Config.saved("Penjaga", "On") == true and alive() then
