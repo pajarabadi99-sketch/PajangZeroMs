@@ -1,4 +1,4 @@
--- Zekio Supreme v6.5
+-- Zekio Supreme v6.6
 -- Integrated into the user's original script: custom WindUI theme, dashboard tab,
 -- resizable window, and throttled watermark updates. Original feature tabs retained.
 -- WindUI 1.6.66 is pinned below in the original loader.
@@ -18,7 +18,7 @@ end
 -- terlihat meskipun jendela utama belum berhasil dibuat.
 do (function()
     local gui, label
-    local stage, stageAt = "Memulai Zekio Supreme v6.5", os.clock()
+    local stage, stageAt = "Memulai Zekio Supreme v6.6", os.clock()
     function Session.GuiParent(fallback)
         if not fallback then
             local p = game:GetService("Players").LocalPlayer
@@ -61,7 +61,7 @@ do (function()
                 close.MouseButton1Click:Connect(function() Session.CloseBoot() end)
             end)
         end
-        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.5\n" .. tostring(message):sub(1, 1100) end) end
+        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.6\n" .. tostring(message):sub(1, 1100) end) end
     end
     function Session.Report(message)
         stage, stageAt = tostring(message), os.clock()
@@ -600,6 +600,7 @@ local Guard = {
 -- Farmer: panen & tanam otomatis
 local Farmer = {
     DropHarvest = false, DropAt = 190,
+    OnlySeed = true, DropSeed = true, DropBlock = false, DropGems = false,
     Running = false,
     Harvest = true,
     HarvestOnly = true, -- fokus panen sampai Auto Plant diaktifkan sendiri
@@ -1530,7 +1531,7 @@ Config.add("Farm", State, {
 })
 Config.add("Clear", Clear, { "UseBlock", "ScaffoldId", "Collect", "Sweep" })
 Config.add("Farmer", Farmer, {
-    "DropHarvest", "DropAt",
+    "DropHarvest", "DropAt", "OnlySeed", "DropSeed", "DropBlock", "DropGems",
     "Harvest", "HarvestOnly", "Plant", "Collect", "UseBlock", "ScaffoldId", "HarvestMs", "PlantMs", "SeedId",
 })
 -- Config lama belum memiliki pilihan fokus panen. Saat pertama memakai
@@ -4114,6 +4115,22 @@ local function heapPop(hf, hi, n)
     return top, n
 end
 
+-- Tile berisi item hasil drop kita sendiri (di Titik Drop): jangan diinjak, kalau bisa dilompati.
+local AVOID_COST = 30
+function Auto.avoidSet()
+    local w, z = Refs.World, Pabrik.Zone
+    local set = {}
+    if not w or not z or z.world ~= rawget(w, "name") then return set end
+    for _, d in ipairs(Drops.snapshot()) do
+        if d.n and d.n > 0 and math.abs(d.x - z.x) <= 2.5 and math.abs(d.y - z.y) <= 2.5 then
+            local tx, ty = floor(d.x), floor(d.y)
+            set[ty * w.w + tx] = true
+            set[(ty + 1) * w.w + tx] = true -- tile di bawahnya (tempat item bersandar)
+        end
+    end
+    return set
+end
+
 -- ---------- A* ----------
 -- Cari jalan termurah ke tempat yang bisa memukul salah satu target.
 -- Langkah yang bisa dipakai:
@@ -4137,6 +4154,7 @@ local function astar(sx, sy, goals, gx, gy, R, useBlock)
     local WH = W * H
     local dxm, dyLo, dyHi = reachOffsets(R)
     local oC, sC, bC = {}, {}, {}
+    local avoid = Auto.avoidSet()
 
     local function open(x, y)
         if x < 0 or x >= W or y >= H then return false end
@@ -4214,6 +4232,13 @@ local function astar(sx, sy, goals, gx, gy, R, useBlock)
             if open(ax, y) then
                 if sup(ax, y) then
                     add(ax, y, "walk", 1, false)
+                    -- melompati tile yang berisi item drop
+                    if avoid[y * W + ax] and open(x, y - 1) and open(ax, y - 1) then
+                        local bx = ax + s
+                        if open(bx, y) and open(bx, y - 1) and sup(bx, y) and not avoid[y * W + bx] then
+                            add(bx, y, "gap", 2.5, false)
+                        end
+                    end
                 else
                     if buildable(ax, y + 1) then
                         add(ax, y, "walk", 1 + BLOCK_COST, true)
@@ -4308,7 +4333,7 @@ local function astar(sx, sy, goals, gx, gy, R, useBlock)
                 if not closed[ni] then
                     local bad = BadEdge[cur * WH + ni]
                     if not (bad and bad > now) then
-                        local ng = gc + ec[k]
+                        local ng = gc + ec[k] + (avoid[ni] and AVOID_COST or 0)
                         local old = g[ni]
                         if old == nil or ng < old then
                             g[ni], came[ni], kind[ni], buildOf[ni] = ng, cur, ek[k], eb[k]
@@ -6026,6 +6051,7 @@ local function farmerCfg()
         plant = Farmer.Plant and not Farmer.HarvestOnly,
         focusHarvest = Farmer.HarvestOnly == true,
         seed = Farmer.SeedId,
+        only = Farmer.OnlySeed and Farmer.SeedId or nil, -- panen hanya pohon item terpilih
         skip = Farmer.Skip,
         hms = Farmer.HarvestMs,
         pms = Farmer.PlantMs,
@@ -6992,23 +7018,21 @@ end
 
 -- Hasil panen yang sudah banyak dibawa ke Titik Drop (diatur di tab Titik Drop).
 function Auto.farmerDrop()
-    local items, limit = {}, Farmer.DropAt or 190
-    local seen = {}
-    for seed in pairs(Farmer.Got) do
-        for _, id in ipairs({ seed, Auto.blockOfSeed(seed) }) do
-            if id and not seen[id] then
-                seen[id] = true
-                local keep = (id == Farmer.SeedId and Farmer.Plant) and 50 or 0
-                if invCount(id) >= limit and invCount(id) > keep then
-                    items[#items + 1] = { id = id, n = invCount(id) - keep }
-                end
-            end
-        end
+    local seed, per = Farmer.SeedId, math.max(1, Farmer.DropAt or 190)
+    if not seed then return end
+    local items = {}
+    local function want(id, keep)
+        if id and invCount(id) >= per + (keep or 0) then items[#items + 1] = { id = id, n = per } end
     end
+    -- hanya item dari pohon yang dipilih, jumlahnya tepat sesuai angka drop
+    if Farmer.DropSeed then want(seed, Farmer.Plant and 10 or 0) end
+    if Farmer.DropBlock then want(Auto.blockOfSeed(seed)) end
+    if Farmer.DropGems then want(112) end
     if #items == 0 then return end
-    Farmer.DropOffUntil = os.clock() + 30
+    Farmer.DropOffUntil = os.clock() + 20
     if not Pabrik.pointSet() then
         notify("Auto Farm", "Titik drop belum diatur (tab Titik Drop)", 5)
+        Farmer.DropOffUntil = os.clock() + 60
         return
     end
     releaseInput()
@@ -10632,7 +10656,7 @@ flyButton("▼", 40, function(v) Misc.DownHeld = v end)
 -- UI WINDUI
 ---------------------------------------------------------------------
 -- Bahasa tersimpan dipakai langsung. Pilihan bahasa tidak menahan pembuatan menu.
-Session.Report("Membuat dashboard Zekio Supreme v6.5")
+Session.Report("Membuat dashboard Zekio Supreme v6.6")
 
 -- Tema gelap khusus: palet dibuat sekali saat startup, bukan dianimasikan per frame.
 local ZekioThemeName = "Zekio Midnight"
@@ -10653,7 +10677,7 @@ if not themeOk then ZekioThemeName = "Dark" end
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "Zekio Supreme",
     Icon = "sprout",
-    Author = "SUPREME | v6.5",
+    Author = "SUPREME | v6.6",
     Folder = "ZekioSupremeTest", -- tetap sama agar config lama tetap terbaca
     Size = UDim2.fromOffset(710, 470),
     MinSize = Vector2.new(560, 360),
@@ -10672,7 +10696,7 @@ Session.MenuCreated = true
 Session.StartupWindow = Window
 pcall(function()
     if type(Window.Tag) == "function" then
-        Window:Tag({ Title = "Zekio Supreme v6.5", Color = Color3.fromRGB(66, 210, 157), Border = true })
+        Window:Tag({ Title = "Zekio Supreme v6.6", Color = Color3.fromRGB(66, 210, 157), Border = true })
     end
 end)
 pcall(function() if type(Window.Open) == "function" then Window:Open() end end)
@@ -10960,7 +10984,7 @@ end)
 
 safe(function()
     Box.FarmCtl:Toggle({
-        Title = "PNB Fast (place & break barengan)",
+        Title = "FAST PNB",
         Desc = "Hanya mode Place + Break. Tile yang ada item drop tidak di-place",
         Value = State.FastPnb == true,
         Callback = function(on) State.FastPnb = on end,
@@ -11153,8 +11177,27 @@ safe(function()
 end)
 
 safe(function()
+    Box.FarmerCtl:Toggle({
+        Title = "Panen hanya item terpilih",
+        Desc = "Pohon lain tidak disentuh",
+        Value = Farmer.OnlySeed ~= false,
+        Callback = function(on) Farmer.OnlySeed = on end,
+    })
+end)
+
+for _, a in ipairs({ { "DropSeed", "Seed" }, { "DropBlock", "Block" }, { "DropGems", "Gems" } }) do
+    safe(function()
+        Box.FarmerCtl:Toggle({
+            Title = "Drop " .. a[2] .. " (item terpilih saja)",
+            Value = Farmer[a[1]] == true,
+            Callback = function(on) Farmer[a[1]] = on end,
+        })
+    end)
+end
+
+safe(function()
     Box.FarmerCtl:Input({
-        Title = "Drop kalau jumlah item mencapai",
+        Title = "Jumlah item per drop (drop tepat segini)",
         Value = tostring(Farmer.DropAt or 190),
         Callback = function(t) Farmer.DropAt = math.clamp(math.floor(tonumber(t) or 190), 1, 200) end,
     })
@@ -14558,7 +14601,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    reconnect("Zekio Supreme v6.5")
+    reconnect("Zekio Supreme v6.6")
     -- Penjaga dari config dinyalakan setelah data pemain ketemu
     -- (supaya pemain yang sudah ada dicatat dulu)
     if Config.saved("Penjaga", "On") == true and alive() then
