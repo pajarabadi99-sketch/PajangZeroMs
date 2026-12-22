@@ -1,7 +1,8 @@
--- Zekio Supreme v6.6
+-- JanG Growblox v6.7
 -- Integrated into the user's original script: custom WindUI theme, dashboard tab,
 -- resizable window, and throttled watermark updates. Original feature tabs retained.
 -- WindUI 1.6.66 is pinned below in the original loader.
+-- AutoFarm improvements follow compatible design ideas from Hanselane Growblox v0.7.6.
 
 local G = (getgenv and getgenv()) or _G
 for _, key in ipairs({ "__ZekioSupremeTest" }) do -- tutup hanya sesi tes sebelumnya
@@ -18,7 +19,7 @@ end
 -- terlihat meskipun jendela utama belum berhasil dibuat.
 do (function()
     local gui, label
-    local stage, stageAt = "Memulai Zekio Supreme v6.6", os.clock()
+    local stage, stageAt = "Memulai JanG v6.7", os.clock()
     function Session.GuiParent(fallback)
         if not fallback then
             local p = game:GetService("Players").LocalPlayer
@@ -61,11 +62,11 @@ do (function()
                 close.MouseButton1Click:Connect(function() Session.CloseBoot() end)
             end)
         end
-        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.6\n" .. tostring(message):sub(1, 1100) end) end
+        if label then pcall(function() label.Text = "JanG v6.7\n" .. tostring(message):sub(1, 1100) end) end
     end
     function Session.Report(message)
         stage, stageAt = tostring(message), os.clock()
-        warn("[Zekio Supreme Startup] " .. stage)
+        warn("[JanG Startup] " .. stage)
         draw(stage)
     end
     function Session.CloseBoot()
@@ -346,7 +347,7 @@ local Shared = (function()
             text.Size, text.Position = UDim2.new(0.9, 0, 0.55, 0), UDim2.new(0.05, 0, 0.4, 0)
             text.BackgroundColor3, text.TextColor3 = Color3.fromRGB(20, 22, 29), Color3.new(1, 1, 1)
             text.TextWrapped, text.TextSize = true, 15
-            text.Text = "Zekio Supreme STARTUP\n" .. message:sub(1, 1400) .. "\nKirim screenshot kotak ini."
+            text.Text = "JanG STARTUP\n" .. message:sub(1, 1400) .. "\nKirim screenshot kotak ini."
             text.Parent = gui
         end)
         if boot.EmptyRemotes then boot.EmptyRemotes:Destroy() end
@@ -462,7 +463,7 @@ local Misc = {
     UpHeld = false,   -- tombol ▲ di layar ditahan
     DownHeld = false, -- tombol ▼ di layar ditahan
     CustomName = true,          -- watermark nama (selalu aktif, mati hanya saat script ditutup)
-    NameText = "Zekio Supreme",  -- teks watermark
+    NameText = "JanG",  -- teks watermark
 }
 
 -- Auto Clear World
@@ -601,6 +602,9 @@ local Guard = {
 local Farmer = {
     DropHarvest = false, DropAt = 190,
     OnlySeed = true, DropSeed = true, DropBlock = false, DropGems = false,
+    Keep = 50,                     -- seed yang disisakan saat Auto Plant aktif
+    HarvestSeedId = nil,           -- jenis pohon terdeteksi otomatis jika belum dipilih manual
+    DropCheckAt = 0, DropBusy = false,
     Running = false,
     Harvest = true,
     HarvestOnly = true, -- fokus panen sampai Auto Plant diaktifkan sendiri
@@ -710,7 +714,7 @@ function UI.runJobs()
         if job and now >= job.at then
             UI.Jobs[key] = nil
             local ok, err = pcall(job.fn)
-            if not ok then warn("[Zekio Supreme] UI job " .. tostring(key) .. ": " .. tostring(err)) end
+            if not ok then warn("[JanG] UI job " .. tostring(key) .. ": " .. tostring(err)) end
         end
     end
 end
@@ -1041,7 +1045,7 @@ I18N.EN = {
     ["Isi URL webhook dulu"] = "Fill in the webhook URL first",
     ["Pesan tes masuk antrian"] = "Test message queued",
     ["URL webhook tidak valid"] = "Invalid webhook URL",
-    ["Tes notifikasi dari Zekio Supreme"] = "Test notification from Zekio Supreme",
+    ["Tes notifikasi dari JanG"] = "Test notification from JanG",
     -- pilihan dropdown
     ["Kiri → Kanan"] = "Left → Right", ["Semua pemain"] = "All players", ["Semua"] = "All",
     ["Depan"] = "Front", ["Break saja"] = "Break only", ["Place saja"] = "Place only",
@@ -1531,7 +1535,7 @@ Config.add("Farm", State, {
 })
 Config.add("Clear", Clear, { "UseBlock", "ScaffoldId", "Collect", "Sweep" })
 Config.add("Farmer", Farmer, {
-    "DropHarvest", "DropAt", "OnlySeed", "DropSeed", "DropBlock", "DropGems",
+    "DropHarvest", "DropAt", "OnlySeed", "DropSeed", "DropBlock", "DropGems", "Keep",
     "Harvest", "HarvestOnly", "Plant", "Collect", "UseBlock", "ScaffoldId", "HarvestMs", "PlantMs", "SeedId",
 })
 -- Config lama belum memiliki pilihan fokus panen. Saat pertama memakai
@@ -1616,7 +1620,7 @@ do (function()
                     Hook.Status = "Executor tidak punya fungsi request"
                 else
                     local body = HttpService:JSONEncode({
-                        username = "Zekio Supreme",
+                        username = "JanG",
                         content = ("**[%s]** %s"):format(LocalPlayer.Name, text),
                     })
                     local ok, res = pcall(req, {
@@ -2169,7 +2173,7 @@ function UI.checkInventory(force, silent)
     if UI.RefInfo then pcall(function() UI.RefInfo:SetDesc(refsText()) end) end
     local why = Refs.InvError or UI.DropErr
     if why then
-        warn("[Zekio Supreme] inventori: " .. tostring(why))
+        warn("[JanG] inventori: " .. tostring(why))
         if force and not silent then notify("Inventori", tostring(why), 6) end
     end
     return ok and why == nil, why
@@ -2292,7 +2296,7 @@ local function sendSetTile(layer, x, y, id)
         local ok, result, reason = pcall(Refs.SetTile, layer, x, y, id, false, false)
         if ok and result == false then return false, reason or "fungsi place game menolak aksi" end
         if ok then return true end
-        warn("[Zekio Supreme] setTile game gagal, pakai remote langsung: " .. tostring(result))
+        warn("[JanG] setTile game gagal, pakai remote langsung: " .. tostring(result))
     end
     if NetOk and type(Net) == "table" and type(Net.tile) == "table" then
         -- sama seperti game: layer 1 = fg, 2 = bg
@@ -3842,7 +3846,7 @@ local function startFarm()
             return tostring(message)
         end)
         if not ok and alive() and State.RunId == runId then
-            warn("[Zekio Supreme Farm] " .. tostring(err))
+            warn("[JanG Farm] " .. tostring(err))
             stopFarm("Farm error: " .. tostring(err))
         end
     end)
@@ -5677,7 +5681,7 @@ local function startClear()
     task.spawn(function()
         local ok, e = pcall(clearLoop)
         if not ok then
-            warn("[Zekio Supreme] Auto Clear error: " .. tostring(e))
+            warn("[JanG] Auto Clear error: " .. tostring(e))
             if Clear.Running then stopClear("Error: " .. tostring(e)) end
         end
     end)
@@ -6038,7 +6042,36 @@ local function plantSpotOk(x, y, seedId)
         end
         return true
     end)
-    return (not ok) or res
+    return ok and res == true
+end
+
+-- Deteksi tanaman dominan di world (pola Growblox Hansel v0.7.6).
+-- Seed yang dipilih manual tetap menang; ini hanya fallback untuk Auto Harvest.
+local function detectFarmerSeed()
+    local w = Refs.World
+    if not w or type(w.fg) ~= "table" then return nil end
+    local counts = {}
+    for y = 0, w.h - 1 do
+        local row = w.fg[y]
+        if type(row) == "table" then
+            for x = 0, w.w - 1 do
+                local id = row[x]
+                local item = id and ItemDB[id]
+                if item and item.kind == "seed" then
+                    counts[id] = (counts[id] or 0) + 1
+                end
+            end
+        end
+        if y % 24 == 0 then task.wait() end
+    end
+    local best, most = nil, 0
+    for id, n in pairs(counts) do
+        if n > most or (n == most and (best == nil or id < best)) then
+            best, most = id, n
+        end
+    end
+    Farmer.HarvestSeedId = best
+    return best, most
 end
 
 -- Mesin panen & tanam dipakai bersama oleh Farmer dan Pabrik.
@@ -6051,7 +6084,7 @@ local function farmerCfg()
         plant = Farmer.Plant and not Farmer.HarvestOnly,
         focusHarvest = Farmer.HarvestOnly == true,
         seed = Farmer.SeedId,
-        only = Farmer.OnlySeed and Farmer.SeedId or nil, -- panen hanya pohon item terpilih
+        only = Farmer.OnlySeed and (Farmer.SeedId or Farmer.HarvestSeedId) or nil, -- seed manual / crop dominan
         skip = Farmer.Skip,
         hms = Farmer.HarvestMs,
         pms = Farmer.PlantMs,
@@ -6177,11 +6210,14 @@ function Move.farmerArea(s)
     local harvest, HR = Move.farmerAreaTargets(s, "harvest", cfg)
     local harvestAt, nextPunchAt = os.clock(), os.clock()
     local done, got, planted, failed = 0, 0, 0, 0
+    local harvestedTiles, harvestedRows = {}, {}
     Farmer.BatchHarvest, Farmer.BatchPlanted = 0, 0
     local function confirmed(t)
         if t.finished then return end
         t.finished = true
         got += 1
+        harvestedTiles[#harvestedTiles + 1] = { x = t.x, y = t.y }
+        harvestedRows[t.y] = true
         Farmer.BatchHarvest = got
         State.Broken += 1
         Drops.brokeAt[t.x .. "," .. t.y] = os.clock()
@@ -6262,8 +6298,24 @@ function Move.farmerArea(s)
     end
     if not live() then return done end
 
-    -- Scan ulang sesudah panen: tile yang baru kosong bisa langsung ditanam
-    -- dalam putaran ini, termasuk tile di baris lain yang masih terjangkau.
+    -- Ambil hasil panen lebih dulu, sebelum tile kosong ditanami ulang.
+    -- Meniru urutan Growblox Hansel v0.7.6: tunggu drop spawn lalu sapu baris panen.
+    if got > 0 and cfg.collect then
+        cfg.status("Menunggu drop panen lalu mengumpulkan per baris...")
+        task.wait(0.25)
+        if not live() then return done end
+        if #harvestedTiles > 0 then pcall(Drops.waitSpawn, harvestedTiles) end
+        if not live() then return done end
+        Move.fetchDrops(live, 10, function(d)
+            for rowY in pairs(harvestedRows) do
+                if abs(d.y - rowY) <= 1.6 then return true end
+            end
+            return false
+        end, 8)
+        if not live() then return done end
+    end
+
+    -- Scan ulang sesudah panen + collect: tile kosong bisa langsung ditanam.
     local plant, PR = Move.farmerAreaTargets(playerState(), "plant", cfg)
     for _, t in ipairs(plant) do
         if not live() then return done end
@@ -6293,18 +6345,6 @@ function Move.farmerArea(s)
     if done > 0 or failed > 0 then
         cfg.status(("Area: panen %d/%d | tanam %d%s"):format(got, #harvest, planted,
             failed > 0 and (" | %d belum berhasil, dicoba lagi"):format(failed) or ""))
-    end
-    if got > 0 and cfg.collect then
-        if cfg.focusHarvest then
-            -- Collector yang sudah aktif mengambil drop dekat badan / saat
-            -- melewati baris. Jangan menyisipkan perjalanan memutar mencari drop.
-            task.wait(0.1)
-        else
-            task.wait(0.25)
-            if not live() then return done end
-            local cy = s.y - 0.475
-            Move.fetchDrops(live, 8, function(d) return abs(d.y - cy) <= 1.6 end, 10)
-        end
     end
     return done
 end
@@ -6799,7 +6839,9 @@ local function updateFarmerStatus()
         .. "\nPohon   : " .. (Refs.Trees and "terbaca" or "tidak terbaca: pakai hitungan waktu sendiri")
         .. "\nKontrol : " .. AutoInput.status()
         .. "\nPijakan : " .. blockText(Farmer.UseBlock, Farmer.ScaffoldId)
-        .. "\nDrop    : " .. (Farmer.DropHarvest and ("ke Titik Drop saat " .. (Farmer.DropAt or 190)) or "mati")
+        .. "\nSeed panen: " .. ((Farmer.SeedId or Farmer.HarvestSeedId) and itemName(Farmer.SeedId or Farmer.HarvestSeedId) or "otomatis / semua")
+        .. "\nDrop    : " .. (Farmer.DropHarvest and ("ambang " .. (Farmer.DropAt or 190) .. " | sisakan seed " .. (Farmer.Keep or 0)) or "mati")
+        .. "\nDropped : " .. tostring(Farmer.Dropped or 0)
         .. "\nAksi    : " .. Farmer.Status
     if txt == lastFarmerText then return end
     lastFarmerText = txt
@@ -6984,11 +7026,16 @@ end
 
 function Farmer.setHarvest(on)
     Farmer.PlantRoute = nil
-    Farmer.Harvest, Farmer.HarvestOnly, Farmer.Drop = on == true, on == true, false
-    if on then
-        Farmer.Plant = false
+    Farmer.Harvest = on == true
+    -- HarvestOnly hanya aktif bila panen berdiri sendiri. Auto Plant tidak dimatikan.
+    Farmer.HarvestOnly = Farmer.Harvest and not Farmer.Plant
+    Farmer.Drop = false -- field kompatibilitas versi lama
+    if Farmer.Plant and not Farmer.SeedId then
+        Farmer.RefillStatus = "Pilih seed dulu untuk Auto Plant"
+    elseif Farmer.Plant then
+        Farmer.RefillStatus = "Otomatis ambil seed pilihan saat habis"
+    else
         Farmer.RefillStatus = "Tidak aktif saat harvest saja"
-        if UI.FarmerPlantToggle then pcall(function() UI.FarmerPlantToggle:Set(false) end) end
     end
     table.clear(Farmer.Skip)
     if Farmer.Running then FC = farmerCfg() end
@@ -6998,47 +7045,114 @@ end
 function Farmer.setPlant(on)
     Farmer.PlantRoute = nil
     Farmer.Plant, Farmer.Drop = on == true, false
-    if on then
-        Farmer.HarvestOnly = false -- Auto Plant adalah pilihan tambahan yang disengaja
+    Farmer.HarvestOnly = Farmer.Harvest and not Farmer.Plant
+    if Farmer.Plant and not Farmer.SeedId then
+        Farmer.RefillStatus = "Pilih seed dulu untuk Auto Plant"
+    elseif Farmer.Plant then
         Farmer.RefillStatus = "Otomatis ambil seed pilihan saat habis"
-    elseif Farmer.Harvest then
-        Farmer.HarvestOnly = true
-        Farmer.RefillStatus = "Tidak aktif saat harvest saja"
+    else
+        Farmer.RefillStatus = "Tidak aktif saat Auto Plant mati"
     end
     table.clear(Farmer.Skip)
     if Farmer.Running then FC = farmerCfg() end
     if Auto.updateFarmerStatus then Auto.updateFarmerStatus() end
 end
 
--- Item hasil panen yang sudah hampir penuh (kompatibilitas versi lama).
--- Farmer tidak menawarkan hasil untuk auto drop, termasuk jika Titik Drop sudah diatur.
+-- Daftar drop dibuat dari JENIS seed yang benar-benar berhasil dipanen.
+-- DropAt = ambang inventori; seed untuk Auto Plant disisakan sebanyak Keep.
 function Farmer.dropList()
-    return {}
+    if not Farmer.DropHarvest then return {} end
+    local threshold = math.clamp(math.floor(tonumber(Farmer.DropAt) or 190), 1, 200)
+    local items, added = {}, {}
+    local function want(id, keep)
+        id = tonumber(id)
+        if not id or added[id] then return end
+        local amount = invCount(id)
+        if amount < threshold then return end
+        keep = math.max(0, math.floor(tonumber(keep) or 0))
+        local dropAmount = math.max(0, amount - keep)
+        if dropAmount > 0 then
+            added[id] = true
+            items[#items + 1] = { id = id, n = dropAmount }
+        end
+    end
+
+    local harvested = {}
+    for seedId, yes in pairs(Farmer.Got or {}) do
+        local item = ItemDB[tonumber(seedId)]
+        if yes and item and item.kind == "seed" then
+            harvested[#harvested + 1] = tonumber(seedId)
+        end
+    end
+    table.sort(harvested)
+
+    for _, seedId in ipairs(harvested) do
+        if Farmer.DropSeed then
+            local keep = 0
+            if Farmer.Plant and not Farmer.HarvestOnly and Farmer.SeedId == seedId then
+                keep = math.clamp(math.floor(tonumber(Farmer.Keep) or 0), 0, math.max(0, threshold - 1))
+            end
+            want(seedId, keep)
+        end
+        if Farmer.DropBlock and type(Auto.blockOfSeed) == "function" then
+            local ok, blockId = pcall(Auto.blockOfSeed, seedId)
+            if ok then want(blockId, 0) end
+        end
+    end
+    -- Gems tidak terikat pada tipe pohon; baru ikut drop setelah ada panen di sesi ini.
+    if #harvested > 0 and Farmer.DropGems then want(112, 0) end
+    table.sort(items, function(a, b) return a.id < b.id end)
+    return items
 end
 
--- Hasil panen yang sudah banyak dibawa ke Titik Drop (diatur di tab Titik Drop).
+-- Pindahkan hasil panen ke Titik Drop. Drop dikonfirmasi dari perubahan jumlah inventori.
 function Auto.farmerDrop()
-    local seed, per = Farmer.SeedId, math.max(1, Farmer.DropAt or 190)
-    if not seed then return end
-    local items = {}
-    local function want(id, keep)
-        if id and invCount(id) >= per + (keep or 0) then items[#items + 1] = { id = id, n = per } end
+    if not (Farmer.Running and Farmer.DropHarvest and alive()) or Farmer.DropBusy then return false end
+    local items = Farmer.dropList()
+    if #items == 0 then
+        Farmer.DropCheckAt = os.clock() + 1
+        return false
     end
-    -- hanya item dari pohon yang dipilih, jumlahnya tepat sesuai angka drop
-    if Farmer.DropSeed then want(seed, Farmer.Plant and 10 or 0) end
-    if Farmer.DropBlock then want(Auto.blockOfSeed(seed)) end
-    if Farmer.DropGems then want(112) end
-    if #items == 0 then return end
-    Farmer.DropOffUntil = os.clock() + 20
     if not Pabrik.pointSet() then
-        notify("Auto Farm", "Titik drop belum diatur (tab Titik Drop)", 5)
+        Farmer.Status = "Auto Drop menunggu: atur Titik Drop terlebih dahulu"
         Farmer.DropOffUntil = os.clock() + 60
-        return
+        Farmer.DropCheckAt = Farmer.DropOffUntil
+        notify("Auto Farm", "Titik drop belum diatur (tab Titik Drop)", 5)
+        return false
     end
+
+    Farmer.DropBusy = true
+    Farmer.DropOffUntil = os.clock() + 30
     releaseInput()
-    local ok, why = Auto.dropTrip(items, function() return Farmer.Running and alive() end,
+    Farmer.Status = ("Auto Drop: mengirim %d jenis item ke Titik Drop"):format(#items)
+    local callOk, ok, why = pcall(Auto.dropTrip, items,
+        function() return Farmer.Running and alive() end,
         function(t) Farmer.Status = t end)
-    if not ok then Farmer.Status = "Drop gagal: " .. tostring(why) end
+    if not callOk then
+        ok, why = false, tostring(ok)
+    end
+
+    local dropped = 0
+    for _, item in ipairs(items) do dropped += tonumber(item.got) or 0 end
+    Farmer.Dropped = (Farmer.Dropped or 0) + dropped
+    Farmer.DropBusy = false
+
+    if why == "home" then
+        Farmer.Status = "Auto Drop gagal pulang ke world farm"
+        Farmer.DropOffUntil = os.clock() + 60
+        Farmer.DropCheckAt = Farmer.DropOffUntil
+        if stopFarmer then stopFarmer("Gagal pulang ke world farm setelah Auto Drop") end
+    elseif not ok then
+        Farmer.Status = "Auto Drop gagal: " .. tostring(why or "tidak terkonfirmasi")
+        Farmer.DropOffUntil = os.clock() + 10
+        Farmer.DropCheckAt = Farmer.DropOffUntil
+    else
+        Farmer.Status = ("Auto Drop selesai: %d item dikirim"):format(dropped)
+        Farmer.DropOffUntil = os.clock() + 1.5
+        Farmer.DropCheckAt = Farmer.DropOffUntil
+    end
+    if Auto.updateFarmerStatus then Auto.updateFarmerStatus() end
+    return ok == true, dropped
 end
 
 local function farmerLoop()
@@ -7050,7 +7164,10 @@ local function farmerLoop()
             updateFarmerStatus()
         end
         FC = farmerCfg()
-        if Farmer.DropHarvest and Refs.World and os.clock() >= (Farmer.DropOffUntil or 0) then
+        local now = os.clock()
+        if Farmer.DropHarvest and Refs.World and not Farmer.DropBusy
+            and now >= (Farmer.DropOffUntil or 0) and now >= (Farmer.DropCheckAt or 0) then
+            Farmer.DropCheckAt = now + 1
             Auto.farmerDrop()
             FC = farmerCfg()
         end
@@ -7101,13 +7218,21 @@ local function startFarmer()
     if not err and not Farmer.Harvest and not Farmer.Plant then
         err = "Aktifkan Auto Harvest atau Auto Plant"
     end
-    if not err and not Farmer.Harvest and not Farmer.SeedId then
+    if not err and Farmer.Plant and not Farmer.SeedId then
         err = "Pilih seed dulu untuk Auto Plant"
     end
     if err then
         notify("Auto Farm", err, 4)
         setFarmerVisual()
         return
+    end
+    if Farmer.SeedId then
+        Farmer.HarvestSeedId = Farmer.SeedId
+    elseif Farmer.Harvest and Farmer.OnlySeed then
+        local detected, count = detectFarmerSeed()
+        if detected then
+            Farmer.Status = ("Jenis pohon otomatis: %s (%d pohon)"):format(itemName(detected), count or 0)
+        end
     end
     if Farmer.Harvest and not Refs.Trees then
         Auto.nextTreeScan = 0
@@ -7122,7 +7247,7 @@ local function startFarmer()
     table.clear(FarmerFail)
     table.clear(BadEdge)
     table.clear(Farmer.Row)
-    Farmer.DropOffUntil = 0
+    Farmer.DropOffUntil, Farmer.DropCheckAt, Farmer.DropBusy = 0, 0, false
     Farmer.SweepDir = nil
     Farmer.PlantRoute = nil
     Farmer.BatchHarvest, Farmer.BatchPlanted = 0, 0
@@ -7136,7 +7261,7 @@ local function startFarmer()
     task.spawn(function()
         local ok, e = pcall(farmerLoop)
         if not ok then
-            warn("[Zekio Supreme] Farmer error: " .. tostring(e))
+            warn("[JanG] Farmer error: " .. tostring(e))
             if Farmer.Running then stopFarmer("Error: " .. tostring(e)) end
         end
     end)
@@ -7340,7 +7465,7 @@ local function startSpliceRoam()
     task.spawn(function()
         local ok, e = pcall(spliceRoamLoop, id)
         if not ok then
-            warn("[Zekio Supreme] Splice error: " .. tostring(e))
+            warn("[JanG] Splice error: " .. tostring(e))
             if Splice.Running and Splice.stop then Splice.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -7535,10 +7660,17 @@ local function seedOfBlock(block)
 end
 
 local function blockOfSeed(seed)
+    seed = tonumber(seed)
     if not seed then return nil end
-    local b = seed - 1
-    local it = ItemDB[b]
-    if it and it.kind ~= "seed" and (it.seedId == nil or it.seedId == seed) then return b end
+    local preferred = seed - 1
+    local it = ItemDB[preferred]
+    if it and it.kind ~= "seed" and (it.seedId == nil or it.seedId == seed) then return preferred end
+    for id, item in pairs(ItemDB) do
+        if type(id) == "number" and type(item) == "table" and item.kind ~= "seed" then
+            local seedId = tonumber(item.seedId) or (id + 1)
+            if seedId == seed then return id end
+        end
+    end
     return nil
 end
 
@@ -7783,7 +7915,7 @@ local function pabrikBreak(o)
     Pabrik.CollectReason = nil
     Pabrik.Status = "Break " .. itemName(o.block) .. " di posisi pabrik"
     local ok, e = pcall(farmLoop, id)
-    if not ok then warn("[Zekio Supreme] Pabrik break error: " .. tostring(e)) end
+    if not ok then warn("[JanG] Pabrik break error: " .. tostring(e)) end
     State.Running = false
     State.Override = nil
     State.Quiet = false
@@ -8254,7 +8386,7 @@ function Pabrik.start()
     task.spawn(function()
         local ok, e = pcall(pabrikLoop, id)
         if not ok then
-            warn("[Zekio Supreme] Pabrik error: " .. tostring(e))
+            warn("[JanG] Pabrik error: " .. tostring(e))
             if Pabrik.Running then Pabrik.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -8950,7 +9082,7 @@ function Vend.start()
     task.spawn(function()
         local ok, e = pcall(vendLoop, id)
         if not ok then
-            warn("[Zekio Supreme] Vending error: " .. tostring(e))
+            warn("[JanG] Vending error: " .. tostring(e))
             if Vend.Running then Vend.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -9707,7 +9839,7 @@ function Build.breakSession(o)
     end)
     Build.Status = ("Break %s di posisi break Dirt Farm (%d,%d)"):format(itemName(o.block), Build.BreakX, Build.BreakY)
     local ok, e = pcall(farmLoop, id)
-    if not ok then warn("[Zekio Supreme] Break Dirt Farm error: " .. tostring(e)) end
+    if not ok then warn("[JanG] Break Dirt Farm error: " .. tostring(e)) end
     State.Running = false
     State.Override = nil
     State.Quiet = false
@@ -10093,7 +10225,7 @@ function Build.start()
     task.spawn(function()
         local ok, e = pcall(buildLoop, id)
         if not ok then
-            warn("[Zekio Supreme] Bangun Dirt Farm error: " .. tostring(e))
+            warn("[JanG] Bangun Dirt Farm error: " .. tostring(e))
             if Build.Running then Build.stop("Error: " .. tostring(e)) end
         end
     end)
@@ -10213,7 +10345,7 @@ task.spawn(function()
 end)
 
 ---------------------------------------------------------------------
--- WATERMARK NAMA Zekio Supreme (hanya di layar sendiri)
+-- WATERMARK NAMA JanG (hanya di layar sendiri)
 ---------------------------------------------------------------------
 -- Nama asli (huruf gambar "BitmapText") disembunyikan, diganti teks beranimasi:
 -- warna gradient mengalir + denyut halus. Pemain lain tetap melihat nama asli.
@@ -10656,10 +10788,10 @@ flyButton("▼", 40, function(v) Misc.DownHeld = v end)
 -- UI WINDUI
 ---------------------------------------------------------------------
 -- Bahasa tersimpan dipakai langsung. Pilihan bahasa tidak menahan pembuatan menu.
-Session.Report("Membuat dashboard Zekio Supreme v6.6")
+Session.Report("Membuat dashboard JanG v6.7")
 
 -- Tema gelap khusus: palet dibuat sekali saat startup, bukan dianimasikan per frame.
-local ZekioThemeName = "Zekio Midnight"
+local ZekioThemeName = "JanG Midnight"
 local themeOk = pcall(function()
     WindUI:AddTheme({
         Name = ZekioThemeName,
@@ -10675,9 +10807,9 @@ end)
 if not themeOk then ZekioThemeName = "Dark" end
 
 local Window = I18N.wrap(WindUI:CreateWindow({
-    Title = "Zekio Supreme",
+    Title = "JanG",
     Icon = "sprout",
-    Author = "SUPREME | v6.6",
+    Author = "SUPREME | v6.7",
     Folder = "ZekioSupremeTest", -- tetap sama agar config lama tetap terbaca
     Size = UDim2.fromOffset(710, 470),
     MinSize = Vector2.new(560, 360),
@@ -10696,7 +10828,7 @@ Session.MenuCreated = true
 Session.StartupWindow = Window
 pcall(function()
     if type(Window.Tag) == "function" then
-        Window:Tag({ Title = "Zekio Supreme v6.6", Color = Color3.fromRGB(66, 210, 157), Border = true })
+        Window:Tag({ Title = "JanG v6.7", Color = Color3.fromRGB(66, 210, 157), Border = true })
     end
 end)
 pcall(function() if type(Window.Open) == "function" then Window:Open() end end)
@@ -10705,7 +10837,7 @@ Session.Report("Menu dibuat; menyiapkan tab")
 -- Cadangan PC: kalau tombol susah dicari, tekan Insert.
 pcall(function()
     Window:EditOpenButton({
-        Title = "Zekio Supreme",
+        Title = "JanG",
         Icon = "sprout",
         Draggable = true,
         OnlyMobile = false,
@@ -10715,7 +10847,7 @@ end)
 -- Kalau 1 elemen error, tab lain tetap dibuat
 local function safe(fn)
     local ok, err = pcall(fn)
-    if not ok then warn("[Zekio Supreme] UI error: " .. tostring(err)) end
+    if not ok then warn("[JanG] UI error: " .. tostring(err)) end
 end
 
 -- Sidebar dikelompokkan: grup utama bisa dibuka / ditutup (isinya tab-tab)
@@ -10784,7 +10916,7 @@ pcall(function() HomeTab:Select() end)
 
 safe(function()
     HomeTab:Section({
-        Title = "ZEKIO SUPREME  /  CONTROL DESK",
+        Title = "JanG  /  CONTROL DESK",
         TextSize = 24,
         FontWeight = Enum.FontWeight.Bold,
     })
@@ -10798,7 +10930,7 @@ end)
 
 safe(function()
     HomeTab:Paragraph({
-        Title = "WELCOME TO Zekio Supreme",
+        Title = "WELCOME TO JanG",
         Desc = "Panel kontrol Growblox kamu. Pantau world, sesi, dan modul dari satu tempat.",
         Color = Color3.fromRGB(24, 57, 66),
     })
@@ -11172,16 +11304,24 @@ safe(function()
         Title = "Drop hasil panen ke Titik",
         Desc = "Atur lokasinya di tombol bawah / tab Titik Drop",
         Value = Farmer.DropHarvest == true,
-        Callback = function(on) Farmer.DropHarvest, Farmer.DropOffUntil = on, 0 end,
+        Callback = function(on)
+            Farmer.DropHarvest, Farmer.DropOffUntil, Farmer.DropCheckAt = on, 0, 0
+        end,
     })
 end)
 
 safe(function()
     Box.FarmerCtl:Toggle({
         Title = "Panen hanya item terpilih",
-        Desc = "Pohon lain tidak disentuh",
+        Desc = "Jika belum memilih seed, script mendeteksi jenis pohon terbanyak di world",
         Value = Farmer.OnlySeed ~= false,
-        Callback = function(on) Farmer.OnlySeed = on end,
+        Callback = function(on)
+            Farmer.OnlySeed = on
+            if on then Farmer.HarvestSeedId = Farmer.SeedId or detectFarmerSeed() end
+            table.clear(Farmer.Skip)
+            if Farmer.Running then FC = farmerCfg() end
+            Auto.updateFarmerStatus()
+        end,
     })
 end)
 
@@ -11197,9 +11337,26 @@ end
 
 safe(function()
     Box.FarmerCtl:Input({
-        Title = "Jumlah item per drop (drop tepat segini)",
+        Title = "Ambang Auto Drop per item",
+        Desc = "Kirim hasil panen saat jumlah item mencapai angka ini",
         Value = tostring(Farmer.DropAt or 190),
-        Callback = function(t) Farmer.DropAt = math.clamp(math.floor(tonumber(t) or 190), 1, 200) end,
+        Callback = function(t)
+            Farmer.DropAt = math.clamp(math.floor(tonumber(t) or 190), 1, 200)
+            Farmer.Keep = math.min(math.max(0, math.floor(tonumber(Farmer.Keep) or 0)), Farmer.DropAt - 1)
+            Farmer.DropCheckAt = 0
+        end,
+    })
+end)
+
+safe(function()
+    Box.FarmerCtl:Input({
+        Title = "Sisakan seed untuk Auto Plant",
+        Desc = "Jumlah seed pilihan yang tidak ikut di-drop",
+        Value = tostring(Farmer.Keep or 50),
+        Callback = function(t)
+            Farmer.Keep = math.clamp(math.floor(tonumber(t) or 50), 0, math.max(0, (Farmer.DropAt or 190) - 1))
+            Farmer.DropCheckAt = 0
+        end,
     })
 end)
 
@@ -11222,7 +11379,9 @@ safe(function()
             local id = tonumber(string.match(opt or "", "%[(%d+)%]$"))
             if id then
                 Farmer.SeedId = id
+                Farmer.HarvestSeedId = id
                 table.clear(Farmer.Skip)
+                if Farmer.Running then FC = farmerCfg() end
                 Auto.updateFarmerStatus()
             end
         end,
@@ -11239,7 +11398,7 @@ end)
 safe(function()
     UI.FarmerHarvestToggle = Box.FarmerCtl:Toggle({
         Title = "Auto Harvest",
-        Desc = "Panen pohon ready atas, bawah, kiri dan kanan dalam jangkauan pukul; Auto Plant mati",
+        Desc = "Panen pohon matang; bisa aktif bersamaan dengan Auto Plant",
         Value = Farmer.Harvest,
         Callback = Farmer.setHarvest,
     })
@@ -11248,7 +11407,7 @@ end)
 safe(function()
     UI.FarmerPlantToggle = Box.FarmerCtl:Toggle({
         Title = "Auto Plant",
-        Desc = "Tanam sambil menyusuri baris, lewati pohon yang sudah ada; ambil seed pilihan saat habis",
+        Desc = "Tanam pada tile kosong; pilih seed dahulu. Bisa aktif bersamaan dengan Auto Harvest",
         Value = Farmer.Plant,
         Callback = Farmer.setPlant,
     })
@@ -11716,7 +11875,7 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
         Guard.BackText = nil
         task.spawn(function()
             local ok, err = pcall(resumeAll, saved, token)
-            if not ok then warn("[Zekio Supreme] Penjaga lanjut error: " .. tostring(err)) end
+            if not ok then warn("[JanG] Penjaga lanjut error: " .. tostring(err)) end
             if Guard.Token == token and Guard.Mode == "back" then
                 Guard.Mode, Guard.Saved, Guard.BackText = "idle", nil, nil
             end
@@ -11954,7 +12113,7 @@ do (function() -- fungsi sendiri: variabel di dalam tidak ikut batas 200 local
         while alive() do
             local here = (Guard.Mode ~= "away" and Guard.Mode ~= "out") and playersHere() or {}
             local ok, err = pcall(Guard.tick, here)
-            if not ok then warn("[Zekio Supreme] Penjaga error: " .. tostring(err)) end
+            if not ok then warn("[JanG] Penjaga error: " .. tostring(err)) end
             Guard.updateStatus(here)
             task.wait(0.5)
         end
@@ -13448,7 +13607,7 @@ do (function()
             return Vend.labels(m)
         end)
         if not ok then
-            warn("[Zekio Supreme] daftar item vending error: " .. tostring(labels))
+            warn("[JanG] daftar item vending error: " .. tostring(labels))
             return 0, "error: " .. tostring(labels)
         end
         local info = ("tas %d | drop %d | vending %d"):format(st.inv, st.drop, st.vend)
@@ -13461,7 +13620,7 @@ do (function()
             end)
             if not okR then
                 Vend.ItemSig = nil
-                warn("[Zekio Supreme] refresh dropdown item vending gagal: " .. tostring(errR))
+                warn("[JanG] refresh dropdown item vending gagal: " .. tostring(errR))
                 notify("Vending", "Daftar item gagal dimuat: " .. tostring(errR), 6)
                 return
             end
@@ -14529,7 +14688,7 @@ do (function()
                 end
                 local was = Hook.On
                 Hook.On = true
-                Hook.send("test", "Tes notifikasi dari Zekio Supreme")
+                Hook.send("test", "Tes notifikasi dari JanG")
                 Hook.On = was
                 notify("Discord", "Pesan tes masuk antrian", 3)
             end,
@@ -14573,7 +14732,7 @@ do
     task.spawn(function()
         while alive() do
             local ok, err = pcall(UI.runJobs)
-            if not ok then warn("[Zekio Supreme] UI runner: " .. tostring(err)) end
+            if not ok then warn("[JanG] UI runner: " .. tostring(err)) end
             task.wait(0.1)
         end
     end)
@@ -14601,7 +14760,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    reconnect("Zekio Supreme v6.6")
+    reconnect("JanG v6.7")
     -- Penjaga dari config dinyalakan setelah data pemain ketemu
     -- (supaya pemain yang sudah ada dicatat dulu)
     if Config.saved("Penjaga", "On") == true and alive() then
