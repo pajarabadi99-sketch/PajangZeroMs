@@ -1,4 +1,4 @@
--- JanG Growblox v6.7
+-- JanG Growblox UI Cleanup v6.8
 -- Integrated into the user's original script: custom WindUI theme, dashboard tab,
 -- resizable window, and throttled watermark updates. Original feature tabs retained.
 -- WindUI 1.6.66 is pinned below in the original loader.
@@ -601,8 +601,7 @@ local Guard = {
 -- Farmer: panen & tanam otomatis
 local Farmer = {
     DropHarvest = false, DropAt = 190,
-    OnlySeed = true, DropSeed = true, DropBlock = false, DropGems = false,
-    Keep = 50,                     -- seed yang disisakan saat Auto Plant aktif
+    OnlySeed = true, DropSeed = true, DropBlock = false,
     HarvestSeedId = nil,           -- jenis pohon terdeteksi otomatis jika belum dipilih manual
     DropCheckAt = 0, DropBusy = false,
     Running = false,
@@ -1535,7 +1534,7 @@ Config.add("Farm", State, {
 })
 Config.add("Clear", Clear, { "UseBlock", "ScaffoldId", "Collect", "Sweep" })
 Config.add("Farmer", Farmer, {
-    "DropHarvest", "DropAt", "OnlySeed", "DropSeed", "DropBlock", "DropGems", "Keep",
+    "DropHarvest", "DropAt", "OnlySeed", "DropSeed", "DropBlock",
     "Harvest", "HarvestOnly", "Plant", "Collect", "UseBlock", "ScaffoldId", "HarvestMs", "PlantMs", "SeedId",
 })
 -- Config lama belum memiliki pilihan fokus panen. Saat pertama memakai
@@ -6840,7 +6839,7 @@ local function updateFarmerStatus()
         .. "\nKontrol : " .. AutoInput.status()
         .. "\nPijakan : " .. blockText(Farmer.UseBlock, Farmer.ScaffoldId)
         .. "\nSeed panen: " .. ((Farmer.SeedId or Farmer.HarvestSeedId) and itemName(Farmer.SeedId or Farmer.HarvestSeedId) or "otomatis / semua")
-        .. "\nDrop    : " .. (Farmer.DropHarvest and ("ambang " .. (Farmer.DropAt or 190) .. " | sisakan seed " .. (Farmer.Keep or 0)) or "mati")
+        .. "\nDrop    : " .. (Farmer.DropHarvest and ("ambang " .. (Farmer.DropAt or 190) .. " | seed reserve: nonaktif") or "mati")
         .. "\nDropped : " .. tostring(Farmer.Dropped or 0)
         .. "\nAksi    : " .. Farmer.Status
     if txt == lastFarmerText then return end
@@ -7064,17 +7063,13 @@ function Farmer.dropList()
     if not Farmer.DropHarvest then return {} end
     local threshold = math.clamp(math.floor(tonumber(Farmer.DropAt) or 190), 1, 200)
     local items, added = {}, {}
-    local function want(id, keep)
+    local function want(id)
         id = tonumber(id)
         if not id or added[id] then return end
         local amount = invCount(id)
         if amount < threshold then return end
-        keep = math.max(0, math.floor(tonumber(keep) or 0))
-        local dropAmount = math.max(0, amount - keep)
-        if dropAmount > 0 then
-            added[id] = true
-            items[#items + 1] = { id = id, n = dropAmount }
-        end
+        added[id] = true
+        items[#items + 1] = { id = id, n = amount }
     end
 
     local harvested = {}
@@ -7087,20 +7082,12 @@ function Farmer.dropList()
     table.sort(harvested)
 
     for _, seedId in ipairs(harvested) do
-        if Farmer.DropSeed then
-            local keep = 0
-            if Farmer.Plant and not Farmer.HarvestOnly and Farmer.SeedId == seedId then
-                keep = math.clamp(math.floor(tonumber(Farmer.Keep) or 0), 0, math.max(0, threshold - 1))
-            end
-            want(seedId, keep)
-        end
+        if Farmer.DropSeed then want(seedId) end
         if Farmer.DropBlock and type(Auto.blockOfSeed) == "function" then
             local ok, blockId = pcall(Auto.blockOfSeed, seedId)
-            if ok then want(blockId, 0) end
+            if ok then want(blockId) end
         end
     end
-    -- Gems tidak terikat pada tipe pohon; baru ikut drop setelah ada panen di sesi ini.
-    if #harvested > 0 and Farmer.DropGems then want(112, 0) end
     table.sort(items, function(a, b) return a.id < b.id end)
     return items
 end
@@ -10788,7 +10775,7 @@ flyButton("▼", 40, function(v) Misc.DownHeld = v end)
 -- UI WINDUI
 ---------------------------------------------------------------------
 -- Bahasa tersimpan dipakai langsung. Pilihan bahasa tidak menahan pembuatan menu.
-Session.Report("Membuat dashboard JanG v6.7")
+Session.Report("Membuat dashboard JanG v6.8")
 
 -- Tema gelap khusus: palet dibuat sekali saat startup, bukan dianimasikan per frame.
 local ZekioThemeName = "JanG Midnight"
@@ -10809,7 +10796,7 @@ if not themeOk then ZekioThemeName = "Dark" end
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "JanG",
     Icon = "sprout",
-    Author = "SUPREME | v6.7",
+    Author = "JAN G | v6.8",
     Folder = "ZekioSupremeTest", -- tetap sama agar config lama tetap terbaca
     Size = UDim2.fromOffset(710, 470),
     MinSize = Vector2.new(560, 360),
@@ -10828,7 +10815,7 @@ Session.MenuCreated = true
 Session.StartupWindow = Window
 pcall(function()
     if type(Window.Tag) == "function" then
-        Window:Tag({ Title = "JanG v6.7", Color = Color3.fromRGB(66, 210, 157), Border = true })
+        Window:Tag({ Title = "JanG v6.8", Color = Color3.fromRGB(66, 210, 157), Border = true })
     end
 end)
 pcall(function() if type(Window.Open) == "function" then Window:Open() end end)
@@ -11123,24 +11110,13 @@ safe(function()
     })
 end)
 
-for _, a in ipairs({ { "PlaceArea", "Pasang" }, { "BreakArea", "Hancurkan" }, { "CollectArea", "Ambil" } }) do
-    safe(function()
-        Box.FarmCtl:Button({
-            Title = "Simpan Grid sebagai area " .. a[2],
-            Desc = "Pilih tile di Grid dulu. Grid kosong = hapus area khusus",
-            Callback = function()
-                local copy = {}
-                for key, v in pairs(State.Offsets) do copy[key] = v end
-                State[a[1]] = copy
-                notify("PNB", next(copy) and ("Area " .. a[2] .. " disimpan") or ("Area " .. a[2] .. " ikut Grid"), 3)
-            end,
-        })
-    end)
-end
+-- Filter collect ditempatkan dalam section terpisah yang bisa dibuka/tutup
+-- supaya panel PNB lebih ringkas. Ini hanya mengubah susunan UI.
+Box.FarmCollectFilter = box(FarmTab, "Filter Ambil Item", false)
 
 for _, a in ipairs({ { "TakeGems", "Gems" }, { "TakeSeed", "Seed" }, { "TakeBlock", "Block" } }) do
     safe(function()
-        Box.FarmCtl:Toggle({
+        Box.FarmCollectFilter:Toggle({
             Title = "Ambil " .. a[2],
             Desc = "Filter berlaku di mode collect Remote",
             Value = State[a[1]],
@@ -11287,6 +11263,7 @@ Box.FarmerCtl = box(FarmerTab, "Kontrol", true)
 Box.FarmerSeed = box(FarmerTab, "Seed", true)
 Box.FarmerSpeed = box(FarmerTab, "Kecepatan", false)
 Box.FarmerBlock = box(FarmerTab, "Block pijakan", false)
+Box.FarmerDrop = box(FarmerTab, "Pengaturan Drop Hasil Panen", false)
 
 safe(function()
     UI.FarmerToggle = Box.FarmerCtl:Toggle({
@@ -11300,7 +11277,7 @@ safe(function()
 end)
 
 safe(function()
-    Box.FarmerCtl:Toggle({
+    Box.FarmerDrop:Toggle({
         Title = "Drop hasil panen ke Titik",
         Desc = "Atur lokasinya di tombol bawah / tab Titik Drop",
         Value = Farmer.DropHarvest == true,
@@ -11325,9 +11302,9 @@ safe(function()
     })
 end)
 
-for _, a in ipairs({ { "DropSeed", "Seed" }, { "DropBlock", "Block" }, { "DropGems", "Gems" } }) do
+for _, a in ipairs({ { "DropSeed", "Seed" }, { "DropBlock", "Block" } }) do
     safe(function()
-        Box.FarmerCtl:Toggle({
+        Box.FarmerDrop:Toggle({
             Title = "Drop " .. a[2] .. " (item terpilih saja)",
             Value = Farmer[a[1]] == true,
             Callback = function(on) Farmer[a[1]] = on end,
@@ -11336,32 +11313,19 @@ for _, a in ipairs({ { "DropSeed", "Seed" }, { "DropBlock", "Block" }, { "DropGe
 end
 
 safe(function()
-    Box.FarmerCtl:Input({
+    Box.FarmerDrop:Input({
         Title = "Ambang Auto Drop per item",
         Desc = "Kirim hasil panen saat jumlah item mencapai angka ini",
         Value = tostring(Farmer.DropAt or 190),
         Callback = function(t)
             Farmer.DropAt = math.clamp(math.floor(tonumber(t) or 190), 1, 200)
-            Farmer.Keep = math.min(math.max(0, math.floor(tonumber(Farmer.Keep) or 0)), Farmer.DropAt - 1)
             Farmer.DropCheckAt = 0
         end,
     })
 end)
 
 safe(function()
-    Box.FarmerCtl:Input({
-        Title = "Sisakan seed untuk Auto Plant",
-        Desc = "Jumlah seed pilihan yang tidak ikut di-drop",
-        Value = tostring(Farmer.Keep or 50),
-        Callback = function(t)
-            Farmer.Keep = math.clamp(math.floor(tonumber(t) or 50), 0, math.max(0, (Farmer.DropAt or 190) - 1))
-            Farmer.DropCheckAt = 0
-        end,
-    })
-end)
-
-safe(function()
-    Box.FarmerCtl:Button({
+    Box.FarmerDrop:Button({
         Title = "Atur Titik Drop",
         Callback = function()
             local tab = TabRegistry["Titik Drop"]
@@ -14359,6 +14323,13 @@ do (function()
 
     safe(function()
         UI.DropPointStatus = DTab:Paragraph({ Title = "Titik Drop", Desc = "-" })
+    end)
+
+    safe(function()
+        DTab:Paragraph({
+            Title = "Info tujuan drop",
+            Desc = "Versi UI ini masih menampilkan satu tujuan bersama. Pemisahan tujuan seed dan block memerlukan integrasi jalur drop game, sehingga belum diaktifkan pada build UI-only ini.",
+        })
     end)
 
     local dBox = box(DTab, "Atur titik drop", true)
