@@ -1,4 +1,4 @@
--- Zekio Supreme v6.4
+-- Zekio Supreme v6.5
 -- Integrated into the user's original script: custom WindUI theme, dashboard tab,
 -- resizable window, and throttled watermark updates. Original feature tabs retained.
 -- WindUI 1.6.66 is pinned below in the original loader.
@@ -18,7 +18,7 @@ end
 -- terlihat meskipun jendela utama belum berhasil dibuat.
 do (function()
     local gui, label
-    local stage, stageAt = "Memulai Zekio Supreme v6.4", os.clock()
+    local stage, stageAt = "Memulai Zekio Supreme v6.5", os.clock()
     function Session.GuiParent(fallback)
         if not fallback then
             local p = game:GetService("Players").LocalPlayer
@@ -61,7 +61,7 @@ do (function()
                 close.MouseButton1Click:Connect(function() Session.CloseBoot() end)
             end)
         end
-        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.4\n" .. tostring(message):sub(1, 1100) end) end
+        if label then pcall(function() label.Text = "ZEKIO SUPREME v6.5\n" .. tostring(message):sub(1, 1100) end) end
     end
     function Session.Report(message)
         stage, stageAt = tostring(message), os.clock()
@@ -3547,6 +3547,23 @@ function Auto.fastPnb(runId, live)
     local watch, hits, brokeWait, pendingBg = {}, {}, {}, {}
     local lock -- tile yang sedang dipecah sampai selesai
     local turn = 1 -- giliran ubin: 1, 2, 3, ... lalu balik ke 1
+    -- Catat tile yang sudah pecah: beri jeda sebelum di-place lagi dan pindah ke ubin berikutnya.
+    local function settle()
+        local now = os.clock()
+        for key, w in pairs(watch) do
+            if tileAt("fg", w.x, w.y) ~= w.fg or (w.fg == 0 and tileAt("bg", w.x, w.y) ~= w.bg) then
+                watch[key], hits[key] = nil, nil
+                local ping = 0.1
+                pcall(function() ping = LocalPlayer:GetNetworkPing() end)
+                if not w.counted then State.Broken += 1 end
+                brokeWait[key] = now + math.clamp(ping * 2 + 0.1, 0.25, 1.5) -- tunggu drop muncul
+                Drops.brokeAt[key] = now
+                pendingBg[key] = State.BreakBackground and w.fg ~= 0 and tileAt("fg", w.x, w.y) == 0
+                    and canBreak(tileAt("bg", w.x, w.y)) or nil
+                if lock and lock.x == w.x and lock.y == w.y then lock = nil; turn += 1 end
+            end
+        end
+    end
     while live() and State.FastPnb and farmMode() == "Place + Break" do
         local px, py = getPlayerTile()
         if not px then stopFarm("Karakter tidak ditemukan (keluar world?)"); return end
@@ -3566,19 +3583,7 @@ function Auto.fastPnb(runId, live)
         if dirty then Drops.prepareWork(tiles, px, py, live) end
         if not live() then return end
         local now = os.clock()
-        -- catat tile yang pecahnya baru dibalas server
-        for key, w in pairs(watch) do
-            if tileAt("fg", w.x, w.y) ~= w.fg or (w.fg == 0 and tileAt("bg", w.x, w.y) ~= w.bg) then
-                watch[key], hits[key] = nil, nil
-                local ping = 0.1
-                pcall(function() ping = LocalPlayer:GetNetworkPing() end)
-                if not w.counted then State.Broken += 1 end
-                brokeWait[key] = now + math.clamp(ping * 2 + 0.1, 0.25, 1.5) -- tunggu drop muncul
-                Drops.brokeAt[key] = now
-                pendingBg[key] = State.BreakBackground and w.fg ~= 0 and tileAt("fg", w.x, w.y) == 0
-                    and canBreak(tileAt("bg", w.x, w.y)) or nil
-            end
-        end
+        settle()
         -- pecah bergiliran: ubin yang sudah diisi lagi menunggu gilirannya
         if lock and not (breakableAt(lock.x, lock.y) and Drops.tileReady(lock)) then
             lock = nil
@@ -3605,13 +3610,14 @@ function Auto.fastPnb(runId, live)
                         hits[key] = (hits[key] or 0) + 1
                         if hits[key] >= 80 then stopFarm("Tile tidak berubah setelah 80 pukulan"); return end
                     end
+                    settle() -- kalau sudah pecah, jangan sampai langsung di-place di ubin yang sama
             end
         end
         if live() and now >= nextPlace then
             for _, t in ipairs(placeTiles) do
                 local key = t.x .. "," .. t.y
                 if pendingBg[key] and not canBreak(tileAt("bg", t.x, t.y)) then pendingBg[key] = nil end
-                if not pendingBg[key] and (not brokeWait[key] or now >= brokeWait[key]) and Drops.tileReady(t) then
+                if not watch[key] and not pendingBg[key] and (not brokeWait[key] or os.clock() >= brokeWait[key]) and Drops.tileReady(t) then
                     local r, why = tryPlace(t.x, t.y)
                     if why == "place-error" then stopFarm(State.LastAction); return end
                     if r == "habis" then
@@ -10626,7 +10632,7 @@ flyButton("▼", 40, function(v) Misc.DownHeld = v end)
 -- UI WINDUI
 ---------------------------------------------------------------------
 -- Bahasa tersimpan dipakai langsung. Pilihan bahasa tidak menahan pembuatan menu.
-Session.Report("Membuat dashboard Zekio Supreme v6.4")
+Session.Report("Membuat dashboard Zekio Supreme v6.5")
 
 -- Tema gelap khusus: palet dibuat sekali saat startup, bukan dianimasikan per frame.
 local ZekioThemeName = "Zekio Midnight"
@@ -10647,7 +10653,7 @@ if not themeOk then ZekioThemeName = "Dark" end
 local Window = I18N.wrap(WindUI:CreateWindow({
     Title = "Zekio Supreme",
     Icon = "sprout",
-    Author = "SUPREME | v6.4",
+    Author = "SUPREME | v6.5",
     Folder = "ZekioSupremeTest", -- tetap sama agar config lama tetap terbaca
     Size = UDim2.fromOffset(710, 470),
     MinSize = Vector2.new(560, 360),
@@ -10666,7 +10672,7 @@ Session.MenuCreated = true
 Session.StartupWindow = Window
 pcall(function()
     if type(Window.Tag) == "function" then
-        Window:Tag({ Title = "Zekio Supreme v6.4", Color = Color3.fromRGB(66, 210, 157), Border = true })
+        Window:Tag({ Title = "Zekio Supreme v6.5", Color = Color3.fromRGB(66, 210, 157), Border = true })
     end
 end)
 pcall(function() if type(Window.Open) == "function" then Window:Open() end end)
@@ -14552,7 +14558,7 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    reconnect("Zekio Supreme v6.4")
+    reconnect("Zekio Supreme v6.5")
     -- Penjaga dari config dinyalakan setelah data pemain ketemu
     -- (supaya pemain yang sudah ada dicatat dulu)
     if Config.saved("Penjaga", "On") == true and alive() then
