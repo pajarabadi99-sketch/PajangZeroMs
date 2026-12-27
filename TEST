@@ -189,7 +189,20 @@ local function inspectFn(label, fn, maxUps, maxTableEntries)
     local ups = getUpvalues(fn)
     local ids = {}
     for k in pairs(ups) do ids[#ids+1] = k end
-    table.sort(ids, function(a,b) return tonumber(a) and tonumber(b) and a < b or tostring(a) < tostring(b) end)
+    -- Use a strict total ordering for mixed numeric/string upvalue keys.
+    -- The previous chained boolean expression could be non-transitive
+    -- (e.g. numeric keys compared numerically in one pair, lexically in another).
+    local function upvalueKeyLess(a, b)
+        local ta, tb = type(a), type(b)
+        local rank = { number = 1, string = 2, boolean = 3 }
+        local ra, rb = rank[ta] or 9, rank[tb] or 9
+        if ra ~= rb then return ra < rb end
+        if ta == "number" then return a < b end
+        if ta == "string" then return a < b end
+        if ta == "boolean" then return a == false and b == true end
+        return tostring(a) < tostring(b)
+    end
+    table.sort(ids, upvalueKeyLess)
     out("upvalue count=" .. tostring(#ids))
     for n, k in ipairs(ids) do
         if n > (maxUps or 24) then out("  ... remaining upvalues omitted"); break end
