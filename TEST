@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V9
+    AUTO GHOST HUNTER - GROWBLOX V10
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -14,7 +14,8 @@
       - Jumps toward upper Ghosts while maintaining horizontal movement.
       - Starts Down+Jump descent when close enough to a lower Ghost, while correcting X.
       - Requires a close X distance and matching Y row before rapid Punch.
-      - Tracks the selected Ghost with pointer movement; sends no mouse click.
+      - Does not move or capture the desktop pointer; the mouse remains under user control.
+      - Punch remains on the configured game key. Native directional aim is not claimed.
       - Reacquires runtime state when the player changes world.
 
     Limitations:
@@ -560,44 +561,10 @@ local function getActiveGhosts()
     return list
 end
 
--- Read the Ghost's exact screen position. The pointer is moved here only to set
--- the game's aim direction; attack input remains the configured Punch key.
--- No desktop mouse-button press/click is sent.
-local function ghostScreenPosition(ghost)
-    local frame = ghost and ghost.record and ghost.record.frame
-    if not isGuiObject(frame) then return nil, nil end
-    local ok, x, y = pcall(function()
-        local position, size = frame.AbsolutePosition, frame.AbsoluteSize
-        return position.X + size.X * 0.5, position.Y + size.Y * 0.5
-    end)
-    if not ok or type(x) ~= "number" or type(y) ~= "number" then return nil, nil end
-    return x, y
-end
-
-local function aimAtGhost(ghost)
-    local x, y = ghostScreenPosition(ghost)
-    if not x then return false end
-    if type(mousemoveabs) == "function" then
-        local moved = pcall(mousemoveabs, x, y)
-        if moved then return true end
-    end
-    if VirtualInputManager then
-        local moved = pcall(function()
-            VirtualInputManager:SendMouseMoveEvent(x, y, game)
-        end)
-        if moved then return true end
-    end
-    if type(mousemoverel) == "function" then
-        local gotPosition, current = pcall(function() return UserInputService:GetMouseLocation() end)
-        if gotPosition and current then
-            local moved = pcall(mousemoverel, x - current.X, y - current.Y)
-            if moved then return true end
-        end
-    end
-    return false
-end
-
-
+-- Mouse/pointer aim intentionally disabled. The previous implementation moved the
+-- physical pointer to the Ghost every hunting tick, causing jitter and preventing
+-- manual mouse control. Directional aim remains game-native/manual until its API
+-- can be verified from the live Growblox runtime.
 local function sendKey(key, down)
     if not key then return false end
     local ok = false
@@ -834,8 +801,7 @@ local function huntStep()
     local sameTileRowY = math.abs(dy) <= ROW_Y_TOLERANCE
     local punchInRange = math.abs(dx) <= ATTACK_X_RANGE and sameTileRowY
 
-    local pointerTracked = false
-    if not mobileOnly then pointerTracked = aimAtGhost(target) end
+    -- Never move the user's mouse pointer from the automation loop.
 
     -- Finish evaluating the previous upward jump without delaying horizontal chase.
     if jumpState.pending and now >= jumpState.checkAt then
@@ -899,21 +865,15 @@ local function huntStep()
         setHeld("Jump", false)
         setHeld("Left", false)
         setHeld("Right", false)
-        local aimed = mobileOnly and true or (pointerTracked or aimAtGhost(target))
-        if aimed then
-            if now >= shotState.nextShotAt then
-                local fired = tapAction("Punch", mobileOnly and 0.12 or 0.075)
-                shotState.nextShotAt = now + 0.14
-                if not fired then
-                    stateLabel.Text = "Ghost dalam jangkauan, tetapi tombol Punch belum tersedia"
-                    return
-                end
+        if now >= shotState.nextShotAt then
+            local fired = tapAction("Punch", mobileOnly and 0.12 or 0.075)
+            shotState.nextShotAt = now + 0.14
+            if not fired then
+                stateLabel.Text = "Ghost dalam jangkauan, tetapi tombol Punch belum tersedia"
+                return
             end
-            stateLabel.Text = string.format("Sejajar Tile Y • rapid Punch • kind %s", tostring(target.kind))
-        else
-            setHeld("Punch", false)
-            stateLabel.Text = "Ghost dekat • pointer tracking tidak tersedia"
         end
+        stateLabel.Text = string.format("Sejajar Tile Y • rapid Punch • mouse bebas • kind %s", tostring(target.kind))
         return
     end
 
@@ -979,8 +939,7 @@ local function huntStep()
     -- Vertically aligned but still outside the attack radius: continue horizontal chase.
     setHeld("Down", false)
     setHeld("Jump", false)
-    stateLabel.Text = pointerTracked and "Mengejar Ghost pada Tile Y yang sama • Punch OFF"
-        or "Mengejar Ghost • menunggu sejajar Tile Y"
+    stateLabel.Text = "Mengejar Ghost pada Tile Y yang sama • Punch OFF • mouse bebas"
 end
 
 startButton.MouseButton1Click:Connect(function()
@@ -1099,4 +1058,4 @@ task.spawn(function()
     end
 end)
 
-print("[AGH] Loaded V9. Simultaneous Tile X/Y chase + vertical jump/drop + tracer ESP.")
+print("[AGH] Loaded V10. Tile X/Y chase + stable free cursor + tracer ESP.")
