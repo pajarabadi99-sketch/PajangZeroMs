@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V4 AIMED SHOT
+    AUTO GHOST HUNTER - GROWBLOX V5 FAST RESPONSE
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -12,7 +12,7 @@
       - Keeps the already-equipped Ghost Jar equipped; does not Tool:Activate() or fire a gun.
       - Approaches the nearest visible ghost; once inside the 5x5 area, aims at its renderer
         position and fires short Punch pulses without moving the player sideways.
-      - Adaptive jump feedback: unsuccessful ascent pauses jumping and seeks a clear horizontal route.
+      - Fast jump feedback: short ascent checks; failed jumps trigger alternating horizontal route search until the player clears the blocked column.
       - Reacquires renderer/player state during world transitions without restarting the script.
       - No unsupported FindHPath/goTo calls.
 
@@ -687,24 +687,27 @@ local function chooseTarget(ghosts, px, py)
     return best
 end
 
--- Adaptive movement state. A jump is evaluated by actual vertical progress; if the
--- player does not rise, the script briefly sidesteps and delays the next attempt.
+-- Adaptive movement state. Short checks prevent long pauses between walking and jumping.
+-- When a jump fails, move sideways until the player clears the blocked vertical column;
+-- do not keep jumping at the same blocked tile.
 local jumpState = {
     pending = false,
     baselineY = nil,
+    baselineX = nil,
     checkAt = 0,
     nextAt = 0,
-    blockedUntil = 0,
-    detourUntil = 0,
-    detourDirection = 1,
+    blockedJumpX = nil,
+    routeDirection = 1,
+    routeFlipAt = 0,
     failedAttempts = 0,
+    targetIndex = nil,
 }
 local shotState = { targetIndex = nil, nextShotAt = 0 }
 
 local function tapAction(action, holdSeconds)
     if not actionAvailable(action) then return false end
     setHeld(action, true)
-    task.delay(holdSeconds or 0.12, function()
+    task.delay(holdSeconds or 0.08, function()
         if alive then setHeld(action, false) end
     end)
     return true
@@ -716,6 +719,14 @@ local function resetTargetActions(targetIndex)
         shotState.targetIndex = targetIndex
         shotState.nextShotAt = 0
     end
+    if jumpState.targetIndex ~= targetIndex then
+        jumpState.targetIndex = targetIndex
+        jumpState.pending = false
+        jumpState.blockedJumpX = nil
+        jumpState.failedAttempts = 0
+        jumpState.nextAt = 0
+        jumpState.routeFlipAt = 0
+    end
 end
 
 local function huntStep()
@@ -726,6 +737,8 @@ local function huntStep()
         releaseAll()
         activeTarget = nil
         shotState.targetIndex = nil
+        jumpState.pending = false
+        jumpState.blockedJumpX = nil
         stateLabel.Text = ghostSlots
             and "Hunting aktif • menunggu Ghost muncul"
             or "World berganti / renderer dimuat • hunting menunggu"
@@ -734,10 +747,9 @@ local function huntStep()
 
     local px, py = playerPosition()
     if not px or not py then
-        -- World transition/loading is temporary. Keep hunting enabled and reacquire
-        -- the current player state instead of forcing the user to execute again.
         releaseAll()
         activeTarget = nil
+        jumpState.pending = false
         stateLabel.Text = "World sedang dimuat • menunggu posisi player"
         return
     end
@@ -748,87 +760,103 @@ local function huntStep()
         return
     end
 
-    if activeTarget ~= target.index then
-        jumpState.pending = false
-        jumpState.failedAttempts = 0
-        jumpState.blockedUntil = 0
-        jumpState.detourUntil = 0
-    end
     activeTarget = target.index
     resetTargetActions(target.index)
 
     local now = os.clock()
     local dx, dy = target.x - px, target.y - py
+    local moveTolerance = 1.15
     local nearX = math.abs(dx) <= 2.5
     local nearY = math.abs(dy) <= 2.5
     local punchInRange = nearX and nearY
 
-    -- Check if the previous jump actually moved the player upward.
+    -- Verify the jump quickly. A successful jump gets a short cooldown; a failed
+    -- jump records the blocked X column and forces a route search before retrying.
     if jumpState.pending and now >= jumpState.checkAt then
-        local rose = jumpState.baselineY and (py < jumpState.baselineY - 0.45)
+        local rose = jumpState.baselineY and (jumpState.baselineY - py >= 0.30)
         jumpState.pending = false
         if rose then
             jumpState.failedAttempts = 0
-            jumpState.nextAt = now + 0.55
+            jumpState.blockedJumpX = nil
+            jumpState.nextAt = now + 0.18
         else
             jumpState.failedAttempts = jumpState.failedAttempts + 1
-            jumpState.blockedUntil = now + math.min(1.2 + jumpState.failedAttempts * 0.35, 2.4)
-            -- First sidestep toward the target's horizontal side; alternate if repeated.
+            jumpState.blockedJumpX = jumpState.baselineX or px
             local toward = dx >= 0 and 1 or -1
-            jumpState.detourDirection = (jumpState.failedAttempts % 2 == 1) and toward or -toward
-            jumpState.detourUntil = now + 0.65
-            jumpState.nextAt = jumpState.blockedUntil
+            if math.abs(dx) < 0.35 and jumpState.failedAttempts % 2 == 0 then
+                toward = -jumpState.routeDirection
+            end
+            jumpState.routeDirection = toward
+            jumpState.routeFlipAt = now + 0.70
+            jumpState.nextAt = now + 0.18
         end
     end
 
-    -- If a jump made no vertical progress, step sideways to get out from under the
-    -- obstruction. This is a runtime feedback heuristic, not a guessed tile API.
-    if now < jumpState.detourUntil then
-        setHeld("Punch", false)
-        setHeld("Jump", false)
-        setHeld("Left", jumpState.detourDirection < 0)
-        setHeld("Right", jumpState.detourDirection > 0)
-        stateLabel.Text = "Ada halangan di atas • mencari ruang ke samping"
-        return
+    -- If the same overhead column blocked a jump, walk sideways and alternate
+    -- direction until the player has cleared it by roughly one tile.
+    if jumpState.blockedJumpX ~= nil and not punchInRange then
+        local clearedColumn = math.abs(px - jumpState.blockedJumpX) >= 0.90
+        if clearedColumn then
+            jumpState.blockedJumpX = nil
+            jumpState.failedAttempts = 0
+            jumpState.nextAt = math.min(jumpState.nextAt, now + 0.05)
+        else
+            if now >= jumpState.routeFlipAt then
+                jumpState.routeDirection = -jumpState.routeDirection
+                jumpState.routeFlipAt = now + 0.70
+            end
+            setHeld("Punch", false)
+            setHeld("Jump", false)
+            setHeld("Left", jumpState.routeDirection < 0)
+            setHeld("Right", jumpState.routeDirection > 0)
+            stateLabel.Text = "Ada block • mencari jalur samping sebelum lompat"
+            return
+        end
     end
 
-    -- Outside the 5x5 attack area, approach first and never fire while travelling.
+    if punchInRange then
+        jumpState.blockedJumpX = nil
+    end
+
+    -- Outside the 5x5 attack area, travel first. Punch remains released.
     if not punchInRange then
         setHeld("Punch", false)
-        setHeld("Left", dx < -2.2)
-        setHeld("Right", dx > 2.2)
+        setHeld("Left", dx < -moveTolerance)
+        setHeld("Right", dx > moveTolerance)
 
-        -- Jump only after horizontal alignment. A failed jump triggers a side-step
-        -- instead of an endless jump loop.
-        local shouldJump = actionAvailable("Jump") and dy < -2.5 and math.abs(dx) <= 2.2
-        if shouldJump and not jumpState.pending and now >= jumpState.nextAt and now >= jumpState.blockedUntil then
+        -- Only pulse Jump when the target is above and horizontal alignment is close.
+        -- A short pulse + 0.24s feedback interval makes the response much faster.
+        local shouldJump = actionAvailable("Jump") and dy < -1.9 and math.abs(dx) <= moveTolerance
+        if shouldJump and not jumpState.pending and now >= jumpState.nextAt then
             jumpState.pending = true
             jumpState.baselineY = py
-            jumpState.checkAt = now + 0.62
-            jumpState.nextAt = now + 0.62
-            tapAction("Jump", 0.14)
+            jumpState.baselineX = px
+            jumpState.checkAt = now + 0.24
+            jumpState.nextAt = now + 0.24
+            tapAction("Jump", 0.08)
+        else
+            setHeld("Jump", false)
         end
-        stateLabel.Text = "Mendekati ghost • Punch OFF • kind " .. tostring(target.kind)
+        stateLabel.Text = "Mengejar Ghost • gerak cepat • Punch OFF"
         return
     end
 
-    -- In range: keep the character stationary. Aim the shot at the Ghost's actual
-    -- renderer position instead of walking sideways to create an artificial angle.
-    -- Do not fire if the executor cannot move the aim pointer: an untargeted shot
-    -- could miss or hit in the wrong direction.
+    -- In range: stop movement. Only the pointer/aim is moved toward the Ghost.
     setHeld("Left", false)
     setHeld("Right", false)
     setHeld("Jump", false)
 
     local aimed = aimAtGhost(target)
     if aimed then
+        -- Rapid, non-overlapping Punch taps. Aim is refreshed every hunt tick.
         if now >= shotState.nextShotAt then
-            tapAction("Punch", 0.16)
-            shotState.nextShotAt = now + 0.38
+            tapAction("Punch", 0.075)
+            shotState.nextShotAt = now + 0.14
         end
-        stateLabel.Text = string.format("Diam • aim terkunci ke Ghost • kind %s", tostring(target.kind))
+        stateLabel.Text = string.format("Diam • aim mengikuti Ghost • rapid Punch • kind %s", tostring(target.kind))
     else
-        stateLabel.Text = "Ghost dekat • fitur arah aim belum didukung executor"
+        setHeld("Punch", false)
+        stateLabel.Text = "Ghost dekat • executor belum mendukung arah pointer aim"
     end
 end
 
@@ -942,4 +970,4 @@ task.spawn(function()
     end
 end)
 
-print("[AGH] Loaded. Dynamic scanner + 5x5 aimed shots (player stays still) + silent keybind save.")
+print("[AGH] Loaded. Dynamic scanner + 5x5 rapid aimed pulses + fast adaptive jump routing + silent keybind save.")
