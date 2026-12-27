@@ -1,230 +1,176 @@
 --[[
-AGH GROWBLOX GHOST RUNTIME PROBE 3
-Read-only inspection of the actual Growblox ghost subsystem.
-Does not call world.ghosts methods, movement, punch, placement, or remotes.
+AGH GROWBLOX GHOST RUNTIME PROBE 4
+Read-only targeted inspection of ghost-renderer, world.ghosts.set, and input/punch closures.
+This script DOES NOT call movement, punch, ghost, placement, or remote methods.
 ]]
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ALLOWED = {[10793936695]=true,[10773501077]=true}
-if not ALLOWED[tonumber(game.GameId) or 0] then
-    warn("[AGH Probe3] Growblox only | GameId="..tostring(game.GameId)); return
-end
-local Players = game:GetService("Players")
-local LP = Players.LocalPlayer
-if not LP then repeat task.wait(0.1); LP=Players.LocalPlayer until LP end
-local ENV = (getgenv and getgenv()) or _G
-if ENV.__AGHProbe3 and ENV.__AGHProbe3.Unload then pcall(ENV.__AGHProbe3.Unload) end
-
-local lines, seen = {}, {}
-local function out(s) if #lines < 380 then lines[#lines+1]=tostring(s) end end
+if not ALLOWED[tonumber(game.GameId) or 0] then warn('[AGH Probe4] Growblox only | GameId='..tostring(game.GameId)); return end
+local Players=game:GetService('Players')
+local LP=Players.LocalPlayer
+if not LP then repeat task.wait(.1); LP=Players.LocalPlayer until LP end
+local ENV=(getgenv and getgenv()) or _G
+if ENV.__AGHProbe4 and ENV.__AGHProbe4.Unload then pcall(ENV.__AGHProbe4.Unload) end
+local L={}
+local function out(s) if #L<1200 then L[#L+1]=tostring(s) end end
 local function short(v)
-    local t=type(v)
-    if v==nil then return "nil" end
-    if t=="string" then return string.format("%q",v:sub(1,90)) end
-    if t=="number" or t=="boolean" then return tostring(v) end
-    local ok,ty=pcall(typeof,v)
-    if ok and ty=="Instance" then
-        local p=""
-        pcall(function() if v:IsA("BasePart") then p=string.format(" pos=(%.1f,%.1f,%.1f)",v.Position.X,v.Position.Y,v.Position.Z) end end)
-        return "Instance<"..v.ClassName..":"..v.Name..">"..p
-    end
-    if ok and (ty=="Vector2" or ty=="Vector3" or ty=="CFrame" or ty=="UDim2") then return ty.."("..tostring(v)..")" end
-    return "<"..t..">"
+ local t=type(v)
+ if v==nil then return 'nil' end
+ if t=='string' then return string.format('%q',v:sub(1,70)) end
+ if t=='number' or t=='boolean' then return tostring(v) end
+ local ok,ty=pcall(typeof,v)
+ if ok and ty=='Instance' then return 'Instance<'..tostring(v.ClassName)..':'..tostring(v.Name)..'>' end
+ if ok and ty=='Vector2' then return ('V2(%.2f,%.2f)'):format(v.X,v.Y) end
+ if ok and ty=='Vector3' then return ('V3(%.2f,%.2f,%.2f)'):format(v.X,v.Y,v.Z) end
+ return '<'..t..'>'
 end
-local function count(t,cap)
-    if type(t)~="table" then return 0 end
-    local n=0; for _ in next,t do n=n+1; if cap and n>=cap then break end end; return n
+local function getConsts(fn)
+ local apis={}
+ if debug and type(debug.getconstants)=='function' then apis[#apis+1]=debug.getconstants end
+ if type(getconstants)=='function' then apis[#apis+1]=getconstants end
+ if type(getconsts)=='function' then apis[#apis+1]=getconsts end
+ for _,f in ipairs(apis) do local ok,v=pcall(f,fn); if ok and type(v)=='table' then return v end end
+ return {}
 end
-local function dumpTable(label,t,depth,maxDepth,maxEntries)
-    if type(t)~="table" then out(label.." = "..short(t)); return end
-    if seen[t] then out(label.." = <already shown>"); return end
-    seen[t]=true
-    local n=count(t,10000)
-    out(label.." TABLE entries="..n)
-    local keys={}
-    for k,v in next,t do keys[#keys+1]=k end
-    table.sort(keys,function(a,b) return tostring(a)<tostring(b) end)
-    for i,k in ipairs(keys) do
-        if i>(maxEntries or 35) then out(label.." ... truncated"); break end
-        local v=rawget(t,k)
-        local line=label.."["..tostring(k).."]="..short(v)
-        if type(v)=="table" then
-            out(line.." {"..count(v,10000).." entries}")
-            if depth<maxDepth then dumpTable(label.."."..tostring(k),v,depth+1,maxDepth,math.min(22,maxEntries or 22)) end
-        else out(line) end
-    end
+local function getUps(fn)
+ local apis={}
+ if debug and type(debug.getupvalues)=='function' then apis[#apis+1]=debug.getupvalues end
+ if type(getupvalues)=='function' then apis[#apis+1]=getupvalues end
+ for _,f in ipairs(apis) do local ok,v=pcall(f,fn); if ok and type(v)=='table' then return v end end
+ local r={}; local f=(debug and debug.getupvalue) or getupvalue
+ if type(f)=='function' then for i=1,80 do local z=table.pack(pcall(f,fn,i)); if not z[1] or z.n<2 or z[2]==nil then break end; if z.n>=3 and type(z[2])=='string' then r[i]=z[3] else r[i]=z[2] end end end
+ return r
 end
-local function constants(fn)
-    local apis={}
-    if debug and type(debug.getconstants)=="function" then apis[#apis+1]=debug.getconstants end
-    if type(getconstants)=="function" then apis[#apis+1]=getconstants end
-    for _,api in ipairs(apis) do
-        local ok,v=pcall(api,fn)
-        if ok and type(v)=="table" then return v end
-    end
-    return nil
+local function getInfo(fn)
+ local f=(debug and debug.getinfo) or getinfo
+ if type(f)~='function' then return 'unavailable' end
+ local ok,v=pcall(f,fn)
+ if not ok or type(v)~='table' then return 'unavailable' end
+ return 'source='..tostring(v.short_src or v.source)..' line='..tostring(v.linedefined)..' nups='..tostring(v.nups)
 end
-local function upvalues(fn)
-    local apis={}
-    if debug and type(debug.getupvalues)=="function" then apis[#apis+1]=debug.getupvalues end
-    if type(getupvalues)=="function" then apis[#apis+1]=getupvalues end
-    for _,api in ipairs(apis) do
-        local ok,v=pcall(api,fn); if ok and type(v)=="table" then return v end
-    end
-    local getter=(debug and debug.getupvalue) or getupvalue
-    local r={}
-    if type(getter)=="function" then
-        for i=1,32 do
-            local z=table.pack(pcall(getter,fn,i)); if not z[1] or z.n<2 then break end
-            if z.n>=3 and type(z[2])=="string" then r[z[2]]=z[3] else r[i]=z[2] end
-        end
-    end
-    return r
+local function constText(fn)
+ local c=getConsts(fn); local r={}
+ for _,v in pairs(c) do
+  if type(v)=='string' and #v<100 then r[#r+1]=v elseif type(v)=='number' then r[#r+1]='#'..tostring(v) end
+ end
+ return table.concat(r,' | ')
 end
-local function inspectFn(label,fn)
-    if type(fn)~="function" then out(label.." not-function"); return end
-    out("FUNCTION "..label)
-    local c=constants(fn); local selected={}
-    if type(c)=="table" then
-        for _,v in pairs(c) do
-            if type(v)=="string" then
-                local s=v:lower()
-                if #v<=110 and (s:find("ghost",1,true) or s:find("npc",1,true) or s:find("node",1,true)
-                    or s:find("light",1,true) or s:find("intake",1,true) or s:find("move",1,true)
-                    or s:find("path",1,true) or s:find("punch",1,true) or s:find("attack",1,true)
-                    or s:find("position",1,true) or s:find("tile",1,true) or s:find("state",1,true)
-                    or s:find("xsghost",1,true) or s:find("lsghost",1,true) or s:find("jar",1,true)) then
-                    selected[#selected+1]=v
-                end
-            elseif type(v)=="number" then selected[#selected+1]="#"..tostring(v) end
-        end
-    end
-    out("  constants="..(#selected>0 and table.concat(selected," | ") or (c and "(none relevant)" or "unavailable")))
-    local u=upvalues(fn); local keys={}; for k in pairs(u) do keys[#keys+1]=k end
-    table.sort(keys,function(a,b) return tostring(a)<tostring(b) end)
-    out("  upvalues="..#keys)
-    for i,k in ipairs(keys) do
-        if i>12 then out("  ... upvalues truncated"); break end
-        local v=u[k]
-        if type(v)=="table" then
-            out("  up["..tostring(k).."] TABLE entries="..count(v,1000))
-            local c2=0
-            for kk,vv in next,v do
-                c2=c2+1; if c2>12 then out("    ..."); break end
-                out("    "..tostring(kk).."="..short(vv))
-            end
-        else out("  up["..tostring(k).."]="..short(v)) end
-    end
+local function dumpTable(label,t,maxDepth,maxEntries,seen,depth)
+ depth=depth or 0; seen=seen or {}
+ if type(t)~='table' then out(label..'='..short(t)); return end
+ if seen[t] then out(label..'=<seen>'); return end
+ seen[t]=true
+ local keys={}; for k in next,t do keys[#keys+1]=k end
+ table.sort(keys,function(a,b) return tostring(a)<tostring(b) end)
+ out(label..' table keys='..#keys)
+ local cap=maxEntries or 50
+ for i,k in ipairs(keys) do
+  if i>cap then out('  ... truncated'); break end
+  local v=rawget(t,k)
+  if type(v)=='table' then
+   out('  ['..tostring(k)..']=table('..tostring(#(function() local a={} for _ in next,v do a[#a+1]=1 end return a end)())..')')
+   if depth<(maxDepth or 1) and (type(k)=='string' and (k:lower():find('ghost') or k:lower():find('node') or k:lower():find('light') or k:lower():find('state') or k:lower():find('player') or k:lower():find('world') or k:lower():find('npc') or k:lower():find('entity') or k:lower():find('move') or k:lower():find('input') or k:lower():find('punch') or k:lower():find('tile') or k:lower():find('camera')) or type(k)=='number' and i<=4) then
+    dumpTable(label..'.'..tostring(k),v,maxDepth,maxEntries,seen,depth+1)
+   else
+    local n=0; local samples={}; for kk,vv in next,v do n=n+1; if #samples<8 then samples[#samples+1]=tostring(kk)..'='..short(vv) end end
+    if n>0 then out('    sample: '..table.concat(samples,' | ')) end
+   end
+  elseif type(v)=='function' then
+   local c=constText(v)
+   out('  ['..tostring(k)..']=function {'..getInfo(v)..'} const='..c:sub(1,320))
+  else out('  ['..tostring(k)..']='..short(v)) end
+ end
 end
 
-out("AUTO GHOST HUNTER - GROWBLOX GHOST RUNTIME PROBE 3")
-out("PlaceId="..tostring(game.PlaceId).." | GameId="..tostring(game.GameId))
-out("Time="..os.date("%Y-%m-%d %H:%M:%S"))
-local char=LP.Character
-out("Character="..tostring(char~=nil).." | Backpack="..tostring(LP:FindFirstChildOfClass("Backpack")~=nil))
-
-local gcOK,gc=pcall(getgc,true)
-if not gcOK or type(gc)~="table" then out("GETGC ERROR="..tostring(gc)); gc={} end
-out("GETGC objects="..count(gc,2000000))
-
-local roots, worlds, candidates={}, {}, {}
-for i,obj in pairs(gc) do
-    if type(obj)=="table" then
-        local w=rawget(obj,"world")
-        if type(w)=="table" and (type(rawget(w,"ghosts"))=="table" or type(rawget(w,"goTo"))=="function") then
-            roots[#roots+1]=obj; worlds[#worlds+1]=w
-        end
-        if type(rawget(obj,"ghosts"))=="table" and type(rawget(rawget(obj,"ghosts"),"nodes"))=="table" then candidates[#candidates+1]=obj end
-    end
-    if i%5000==0 then task.wait() end
+out('AUTO GHOST HUNTER - GROWBLOX GHOST RUNTIME PROBE 4')
+out('PlaceId='..tostring(game.PlaceId)..' | GameId='..tostring(game.GameId)..' | time='..os.date('%Y-%m-%d %H:%M:%S'))
+out('Character='..tostring(LP.Character~=nil))
+local ok,gc=pcall(getgc,true); if not ok or type(gc)~='table' then out('GETGC ERROR='..tostring(gc)); gc={} end
+out('GETGC objects='..tostring(#gc))
+local root,world
+for _,obj in pairs(gc) do
+ if type(obj)=='table' then
+  local w=rawget(obj,'world')
+  if type(w)=='table' and type(rawget(w,'ghosts'))=='table' and type(rawget(w,'goTo'))=='function' then root,world=obj,w; break end
+ end
 end
-out("ROOTS WITH world+ghosts/goTo="..#roots.." | TABLES WITH ghosts.nodes="..#candidates)
+if root then
+ out('ROOT keys:')
+ local ks={}; for k in next,root do ks[#ks+1]=tostring(k)..':'..type(rawget(root,k)) end; table.sort(ks); out(table.concat(ks,' | '))
+ local wk={}; for k in next,world do wk[#wk+1]=tostring(k)..':'..type(rawget(world,k)) end; table.sort(wk); out('WORLD keys='..#wk..': '..table.concat(wk,' | '))
+ local gh=rawget(world,'ghosts')
+ dumpTable('world.ghosts.nodes',rawget(gh,'nodes'),2,25)
+ dumpTable('world.ghosts.lights',rawget(gh,'lights'),2,25)
+ for _,name in ipairs({'set','update','intake','nodeOn','lightOn','clear'}) do
+  local fn=rawget(gh,name)
+  if type(fn)=='function' then
+   out('==== world.ghosts.'..name..' ====')
+   out('info='..getInfo(fn))
+   out('constants='..constText(fn))
+   local ups=getUps(fn); local ids={}; for i in pairs(ups) do ids[#ids+1]=i end; table.sort(ids,function(a,b) return tostring(a)<tostring(b) end)
+   out('upvalue count='..#ids)
+   for _,i in ipairs(ids) do
+    local v=ups[i]
+    if type(v)=='table' then dumpTable('up['..tostring(i)..']',v,2,18)
+    elseif type(v)=='function' then out('up['..tostring(i)..']=function const='..constText(v):sub(1,300))
+    else out('up['..tostring(i)..']='..short(v)) end
+   end
+  end
+ end
+ for _,name in ipairs({'goTo','ghostPortal'}) do
+  local fn=rawget(world,name); if type(fn)=='function' then out('==== world.'..name..' ===='); out('info='..getInfo(fn)); out('const='..constText(fn)); local u=getUps(fn); for i,v in pairs(u) do if type(v)=='table' then dumpTable('up['..tostring(i)..']',v,1,30) else out('up['..tostring(i)..']='..short(v)) end end end
+ end
+else out('ROOT WORLD TABLE NOT FOUND') end
 
-local function addFunction(label,obj,key)
-    local ok,v=pcall(function() return obj[key] end)
-    if ok and type(v)=="function" then inspectFn(label,v) end
+-- Find exact closures with ghost renderer / punching marker constants and deeply inspect their upvalues.
+local matches={}
+local markers={'ghostShown','ghostColors','xsGhost','lsGhost','aimPunch','pressPunch','punchIt','ghostPortal','ghostLight','ghosts','ghostSight'}
+for _,obj in pairs(gc) do
+ if type(obj)=='function' then
+  local c=getConsts(obj); local all={}; local score=0
+  for _,v in pairs(c) do if type(v)=='string' then all[#all+1]=v; for _,m in ipairs(markers) do if v==m then score=score+3 elseif v:lower():find(m:lower(),1,true) then score=score+1 end end end end
+  if score>=5 then matches[#matches+1]={fn=obj,score=score,constants=table.concat(all,' | ')} end
+ end
 end
-local printedWorld={}
-for i,w in ipairs(worlds) do
-    if not printedWorld[w] then
-        printedWorld[w]=true
-        out("==== WORLD OBJECT "..i.." ====")
-        for _,k in ipairs({"w","h","x","y","width","height","spawn","view","players","npcs","ghosts","goTo","ghostPortal"}) do
-            local v=rawget(w,k)
-            if v~=nil then
-                if type(v)=="table" then dumpTable("world."..k,v,0,0,32)
-                else out("world."..k.."="..short(v)) end
-                if type(v)=="function" then inspectFn("world."..k,v) end
-            end
-        end
-        local gh=rawget(w,"ghosts")
-        if type(gh)=="table" then
-            out("==== GHOST MANAGER DETAILS ====")
-            dumpTable("world.ghosts",gh,0,0,40)
-            for _,k in ipairs({"nodes","lights"}) do
-                local t=rawget(gh,k)
-                if type(t)=="table" then dumpTable("world.ghosts."..k,t,0,3,50) end
-            end
-            for _,k in ipairs({"clear","intake","lightOn","nodeOn","set","ssuPct","update"}) do addFunction("world.ghosts."..k,gh,k) end
-        end
-        for _,k in ipairs({"goTo","ghostPortal","npcs"}) do addFunction("world."..k,w,k) end
-        break
-    end
+table.sort(matches,function(a,b) return a.score>b.score end)
+out('==== MATCHED GHOST / INPUT CLOSURES count='..#matches..' ====')
+for i,m in ipairs(matches) do
+ if i>10 then break end
+ local fn=m.fn; out('#### MATCH '..i..' score='..m.score..' '..getInfo(fn)); out('constants='..m.constants:sub(1,1800))
+ local ups=getUps(fn); local ids={}; for k in pairs(ups) do ids[#ids+1]=k end; table.sort(ids,function(a,b) return tostring(a)<tostring(b) end)
+ out('upvalue count='..#ids)
+ for _,k in ipairs(ids) do
+  local v=ups[k]
+  if type(v)=='table' then dumpTable('MATCH'..i..'.up['..tostring(k)..']',v,2,38)
+  elseif type(v)=='function' then out('MATCH'..i..'.up['..tostring(k)..']=function const='..constText(v):sub(1,480))
+  else out('MATCH'..i..'.up['..tostring(k)..']='..short(v)) end
+ end
 end
 
--- Locate tables with NPC/Ghost state fields and function constants which identify ghost entities.
-local hits, fnHits, stateHits=0,0,0
-for i,obj in pairs(gc) do
-    if type(obj)=="table" then
-        local hasKey=false
-        for k,v in next,obj do
-            if type(k)=="string" then
-                local s=k:lower()
-                if s=="ghost" or s=="ghosts" or s=="npc" or s=="npcs" or s=="xsgost" or s=="xsghost" or s=="lsghost"
-                    or s=="mindghost" or s=="pos" or s=="position" or s=="nodes" then hasKey=true; break end
-            end
-        end
-        if hasKey and hits<18 then
-            hits=hits+1; dumpTable("GC_PARENT_HIT_"..hits,obj,0,1,24)
-        end
-        local stateFn=rawget(obj,"state")
-        if type(stateFn)=="function" and stateHits<6 then
-            local ok,s=pcall(stateFn)
-            if ok and type(s)=="table" and type(s.x)=="number" and type(s.y)=="number" then
-                stateHits=stateHits+1
-                out("STATE HOLDER "..stateHits.." x="..tostring(s.x).." y="..tostring(s.y).." facing="..short(s.facing).." vx="..short(s.vx).." vy="..short(s.vy))
-                local ks={}; for k,v in next,s do ks[#ks+1]=tostring(k).."="..short(v) end; table.sort(ks); out("  state fields: "..table.concat(ks," | "):sub(1,700))
-            end
-        end
-    elseif type(obj)=="function" and fnHits<30 then
-        local c=constants(obj); local match={}
-        if type(c)=="table" then
-            for _,v in pairs(c) do
-                if type(v)=="string" then local s=v:lower()
-                    if s:find("xsghost",1,true) or s:find("lsghost",1,true) or s:find("mindghost",1,true)
-                        or s:find("ghostjar",1,true) or s:find("ghost",1,true) or s:find("npc",1,true) then match[#match+1]=v end
-                end
-            end
-        end
-        if #match>0 then fnHits=fnHits+1; inspectFn("GC_MATCH_"..fnHits,obj) end
-    end
-    if i%5000==0 then task.wait() end
+-- Report tables in GC with ghost/punch state key names, showing coordinate-like data without calling functions.
+local n=0
+for _,obj in pairs(gc) do
+ if type(obj)=='table' then
+  local hits={}
+  for k,v in next,obj do if type(k)=='string' then local s=k:lower(); if s:find('ghost') or s:find('mind') or s:find('npc') or s:find('punch') or s=='pos' or s=='position' or s=='nodes' or s=='actors' then hits[#hits+1]=tostring(k)..'='..short(v) end end end
+  if #hits>=2 then n=n+1; out('==== GC STATE TABLE '..n..' ===='); out(table.concat(hits,' | ')); dumpTable('stateTable'..n,obj,1,22); if n>=16 then break end end
+ end
 end
-out("SUMMARY parentHits="..hits.." functionHits="..fnHits.." stateHolders="..stateHits)
-
-local report=table.concat(lines,"\n")
+out('SUMMARY matches='..#matches..' stateTables='..n)
+local report=table.concat(L,'\n')
 local parent
-if type(gethui)=="function" then local ok,v=pcall(gethui); if ok then parent=v end end
-if not parent then parent=LP:FindFirstChildOfClass("PlayerGui") end
-if not parent then pcall(function() parent=game:GetService("CoreGui") end) end
+if type(gethui)=='function' then local p,v=pcall(gethui); if p then parent=v end end
+if not parent then parent=LP:FindFirstChildOfClass('PlayerGui') end
+if not parent then pcall(function() parent=game:GetService('CoreGui') end) end
 if not parent then warn(report); return end
-local gui=Instance.new("ScreenGui"); gui.Name="AGH_Ghost_Runtime_Probe3"; gui.ResetOnSpawn=false; gui.DisplayOrder=100001; gui.Parent=parent
-local frame=Instance.new("Frame"); frame.Size=UDim2.fromOffset(600,480); frame.Position=UDim2.new(.5,-300,.5,-240); frame.BackgroundColor3=Color3.fromRGB(15,16,18); frame.BackgroundTransparency=.08; frame.BorderSizePixel=0; frame.Parent=gui
-Instance.new("UICorner",frame).CornerRadius=UDim.new(0,10)
-local title=Instance.new("TextLabel"); title.BackgroundTransparency=1; title.Position=UDim2.fromOffset(12,7); title.Size=UDim2.new(1,-24,0,24); title.Font=Enum.Font.GothamBold; title.Text="AGH / GHOST RUNTIME PROBE 3"; title.TextColor3=Color3.fromRGB(255,198,35); title.TextSize=14; title.TextXAlignment=Enum.TextXAlignment.Left; title.Parent=frame
-local box=Instance.new("TextBox"); box.Position=UDim2.fromOffset(12,38); box.Size=UDim2.new(1,-24,1,-88); box.BackgroundColor3=Color3.fromRGB(28,29,33); box.TextColor3=Color3.fromRGB(235,235,235); box.TextSize=9; box.Font=Enum.Font.Code; box.TextXAlignment=Enum.TextXAlignment.Left; box.TextYAlignment=Enum.TextYAlignment.Top; box.TextWrapped=false; box.MultiLine=true; box.ClearTextOnFocus=false; box.TextEditable=false; box.Text=report; box.Parent=frame
-local copy=Instance.new("TextButton"); copy.Position=UDim2.new(0,12,1,-40); copy.Size=UDim2.new(.65,-8,0,28); copy.BackgroundColor3=Color3.fromRGB(255,198,35); copy.TextColor3=Color3.fromRGB(20,20,20); copy.Font=Enum.Font.GothamBold; copy.TextSize=11; copy.Text="COPY REPORT"; copy.Parent=frame; Instance.new("UICorner",copy).CornerRadius=UDim.new(0,7)
-local close=Instance.new("TextButton"); close.Position=UDim2.new(.65,4,1,-40); close.Size=UDim2.new(.35,-16,0,28); close.BackgroundColor3=Color3.fromRGB(55,56,60); close.TextColor3=Color3.new(1,1,1); close.Font=Enum.Font.GothamBold; close.TextSize=11; close.Text="CLOSE"; close.Parent=frame; Instance.new("UICorner",close).CornerRadius=UDim.new(0,7)
-copy.MouseButton1Click:Connect(function() local cb=setclipboard or toclipboard; if type(cb)=="function" then local ok=pcall(cb,report); copy.Text=ok and "COPIED" or "COPY FAILED" else copy.Text="NO CLIPBOARD API"; box:CaptureFocus() end end)
+local old=parent:FindFirstChild('AGH_GhostProbe4'); if old then pcall(function() old:Destroy() end) end
+local gui=Instance.new('ScreenGui'); gui.Name='AGH_GhostProbe4'; gui.ResetOnSpawn=false; gui.DisplayOrder=100001; gui.Parent=parent
+local frame=Instance.new('Frame'); frame.Size=UDim2.fromOffset(640,500); frame.Position=UDim2.new(.5,-320,.5,-250); frame.BackgroundColor3=Color3.fromRGB(15,16,18); frame.BackgroundTransparency=.06; frame.BorderSizePixel=0; frame.Parent=gui; Instance.new('UICorner',frame).CornerRadius=UDim.new(0,10)
+local title=Instance.new('TextLabel'); title.BackgroundTransparency=1; title.Position=UDim2.fromOffset(12,7); title.Size=UDim2.new(1,-24,0,24); title.Font=Enum.Font.GothamBold; title.Text='AGH / GHOST RUNTIME PROBE 4'; title.TextColor3=Color3.fromRGB(255,198,35); title.TextSize=14; title.TextXAlignment=Enum.TextXAlignment.Left; title.Parent=frame
+local box=Instance.new('TextBox'); box.Position=UDim2.fromOffset(12,36); box.Size=UDim2.new(1,-24,1,-84); box.BackgroundColor3=Color3.fromRGB(28,29,33); box.TextColor3=Color3.fromRGB(235,235,235); box.TextSize=9; box.Font=Enum.Font.Code; box.TextXAlignment=Enum.TextXAlignment.Left; box.TextYAlignment=Enum.TextYAlignment.Top; box.TextWrapped=false; box.MultiLine=true; box.ClearTextOnFocus=false; box.TextEditable=false; box.Text=report; box.Parent=frame
+local copy=Instance.new('TextButton'); copy.Position=UDim2.new(0,12,1,-40); copy.Size=UDim2.new(.65,-8,0,28); copy.BackgroundColor3=Color3.fromRGB(255,198,35); copy.TextColor3=Color3.fromRGB(20,20,20); copy.Font=Enum.Font.GothamBold; copy.TextSize=11; copy.Text='COPY REPORT'; copy.Parent=frame; Instance.new('UICorner',copy).CornerRadius=UDim.new(0,7)
+local close=Instance.new('TextButton'); close.Position=UDim2.new(.65,4,1,-40); close.Size=UDim2.new(.35,-16,0,28); close.BackgroundColor3=Color3.fromRGB(55,56,60); close.TextColor3=Color3.new(1,1,1); close.Font=Enum.Font.GothamBold; close.TextSize=11; close.Text='CLOSE'; close.Parent=frame; Instance.new('UICorner',close).CornerRadius=UDim.new(0,7)
+copy.MouseButton1Click:Connect(function() local cb=setclipboard or toclipboard; if type(cb)=='function' then local ok=pcall(cb,report); copy.Text=ok and 'COPIED' or 'COPY FAILED' else copy.Text='NO CLIPBOARD API'; box:CaptureFocus() end end)
 close.MouseButton1Click:Connect(function() gui:Destroy() end)
-ENV.__AGHProbe3={Unload=function() pcall(function() gui:Destroy() end) end}
-warn("[AGH Probe3] Read-only inspection complete. Send COPY REPORT output.")
+ENV.__AGHProbe4={Unload=function() pcall(function() gui:Destroy() end) end}
+warn('[AGH Probe4] Read-only inspection complete. Send COPY REPORT.')
