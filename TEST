@@ -48,6 +48,78 @@ local bindMode = nil
 local keybinds = { Left = nil, Right = nil, Punch = nil, Jump = nil }
 local heldKeys = {}
 local activeTarget = nil
+local httpService = safeGetService("HttpService")
+local CONFIG_FILE = "AGH_Growblox_Config.json"
+local configLoaded = false
+local configSavedToFile = false
+
+-- Keybinds persist silently through executor file APIs. getgenv is a session fallback.
+local function sharedConfigTable()
+    if type(getgenv) == "function" then
+        local ok, env = pcall(getgenv)
+        if ok and type(env) == "table" then return env end
+    end
+    return nil
+end
+
+local function applySavedConfig(data)
+    if type(data) ~= "table" then return false end
+    local saved = data.keybinds or data
+    if type(saved) ~= "table" then return false end
+    local applied = false
+    for _, action in ipairs({ "Left", "Right", "Punch", "Jump" }) do
+        local keyName = saved[action]
+        if type(keyName) == "string" and keyName ~= "" then
+            local ok, key = pcall(function() return Enum.KeyCode[keyName] end)
+            if ok and key and key ~= Enum.KeyCode.Unknown then
+                keybinds[action] = key
+                applied = true
+            end
+        end
+    end
+    return applied
+end
+
+local function loadConfig()
+    local loaded = false
+    if type(readfile) == "function" and httpService then
+        local okRead, raw = pcall(readfile, CONFIG_FILE)
+        if okRead and type(raw) == "string" then
+            local okDecode, data = pcall(function() return httpService:JSONDecode(raw) end)
+            if okDecode then loaded = applySavedConfig(data) end
+        end
+    end
+    if not loaded then
+        local env = sharedConfigTable()
+        if env and type(env.__AGH_GROWBLOX_CONFIG) == "table" then
+            loaded = applySavedConfig(env.__AGH_GROWBLOX_CONFIG)
+        end
+    end
+    configLoaded = loaded
+    return loaded
+end
+
+local function saveConfig()
+    local data = { version = 1, keybinds = {} }
+    for _, action in ipairs({ "Left", "Right", "Punch", "Jump" }) do
+        local key = keybinds[action]
+        if key then data.keybinds[action] = key.Name end
+    end
+
+    local env = sharedConfigTable()
+    if env then pcall(function() env.__AGH_GROWBLOX_CONFIG = data end) end
+
+    configSavedToFile = false
+    if type(writefile) == "function" and httpService then
+        local okEncode, raw = pcall(function() return httpService:JSONEncode(data) end)
+        if okEncode then
+            configSavedToFile = pcall(writefile, CONFIG_FILE, raw)
+        end
+    end
+    return configSavedToFile or env ~= nil
+end
+
+loadConfig()
 local lastJumpAt = 0
 local connections = {}
 
@@ -178,6 +250,56 @@ if not playerGui then
     return
 end
 
+-- On touch-only devices, try to reuse Growblox's own on-screen control buttons.
+-- This avoids asking phone users to bind physical keyboard keys.
+local mobileOnly = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local mobileButtons = { Left = nil, Right = nil, Punch = nil, Jump = nil }
+local mobileAliases = {
+    Left = { "left", "moveleft", "arrowleft" },
+    Right = { "right", "moveright", "arrowright" },
+    Punch = { "punch", "attack", "melee", "hit" },
+    Jump = { "jump" },
+}
+
+local function refreshMobileControls()
+    if not mobileOnly then return end
+    local mobileRoot
+    for _, item in ipairs(playerGui:GetChildren()) do
+        if string.find(string.lower(item.Name), "mobile", 1, true) then
+            mobileRoot = item
+            break
+        end
+    end
+    if not mobileRoot then return end
+
+    local found = { Left = nil, Right = nil, Punch = nil, Jump = nil }
+    local ok, descendants = pcall(function() return mobileRoot:GetDescendants() end)
+    if not ok then return end
+    for _, item in ipairs(descendants) do
+        local isButton = false
+        pcall(function() isButton = item:IsA("GuiButton") end)
+        if isButton then
+            local descriptor = string.lower(item.Name)
+            pcall(function()
+                if item:IsA("TextButton") then descriptor = descriptor .. " " .. string.lower(item.Text) end
+            end)
+            for action, aliases in pairs(mobileAliases) do
+                if not found[action] then
+                    for _, alias in ipairs(aliases) do
+                        if string.find(descriptor, alias, 1, true) then
+                            found[action] = item
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+    mobileButtons = found
+end
+
+refreshMobileControls()
+
 local old = playerGui:FindFirstChild("AGH_Growblox_UI")
 if old then pcall(function() old:Destroy() end) end
 
@@ -275,9 +397,17 @@ make("UICorner", { CornerRadius = UDim.new(0, 7) }, stopButton)
 
 local footer = make("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 216), Size = UDim2.new(1, -24, 0, 20),
-    Font = Enum.Font.Gotham, Text = "Ghost Jar harus sudah equipped.", TextColor3 = Color3.fromRGB(145, 145, 145),
+    Font = Enum.Font.Gotham, Text = "Config keybind auto-save • Ghost Jar equipped.", TextColor3 = Color3.fromRGB(145, 145, 145),
     TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 }, panel)
+
+if mobileOnly then
+    bindHeader.Text = "MOBILE INPUT • memakai tombol kontrol Growblox"
+    for _, button in pairs(bindButtons) do button.Visible = false end
+    stateLabel.Text = "Mode HP aktif • membaca tombol layar Growblox"
+elseif configLoaded then
+    stateLabel.Text = "Keybind lama berhasil dipulihkan • scanner aktif"
+end
 
 -- Drag panel
 local dragging, dragInput, dragStart, startPosition = false, nil, nil, nil
@@ -374,20 +504,70 @@ local function sendKey(key, down)
     return ok == true
 end
 
+local function fireMobileButton(button, down)
+    if not button then return false end
+    local signalName = down and "MouseButton1Down" or "MouseButton1Up"
+    local signal
+    pcall(function() signal = button[signalName] end)
+    if signal and type(firesignal) == "function" then
+        local ok = pcall(firesignal, signal)
+        if ok then return true end
+    end
+    -- Some executors expose GUI mouse injection even when there is no physical keyboard.
+    if VirtualInputManager then
+        local ok, position = pcall(function()
+            local p, size = button.AbsolutePosition, button.AbsoluteSize
+            return Vector2.new(p.X + size.X / 2, p.Y + size.Y / 2)
+        end)
+        if ok and position then
+            local sent = pcall(function()
+                VirtualInputManager:SendMouseButtonEvent(position.X, position.Y, 0, down, game, 0)
+            end)
+            if sent then return true end
+        end
+    end
+    if down and type(firesignal) == "function" then
+        local activated
+        pcall(function() activated = button.Activated end)
+        if activated then return pcall(firesignal, activated) end
+    end
+    return false
+end
+
+local function sendAction(action, down)
+    if mobileOnly then
+        local button = mobileButtons[action]
+        if not button or not button.Parent then
+            refreshMobileControls()
+            button = mobileButtons[action]
+        end
+        return fireMobileButton(button, down)
+    end
+    return sendKey(keybinds[action], down)
+end
+
+local function actionAvailable(action)
+    if mobileOnly then
+        local button = mobileButtons[action]
+        return button ~= nil and button.Parent ~= nil
+    end
+    return keybinds[action] ~= nil
+end
+
 local function releaseAll()
-    for key in pairs(heldKeys) do
-        sendKey(key, false)
+    for action in pairs(heldKeys) do
+        sendAction(action, false)
     end
     heldKeys = {}
 end
 
-local function setHeld(key, down)
-    if not key then return end
-    if down and not heldKeys[key] then
-        if sendKey(key, true) then heldKeys[key] = true end
-    elseif not down and heldKeys[key] then
-        sendKey(key, false)
-        heldKeys[key] = nil
+local function setHeld(action, down)
+    if not action then return end
+    if down and not heldKeys[action] then
+        if sendAction(action, true) then heldKeys[action] = true end
+    elseif not down and heldKeys[action] then
+        sendAction(action, false)
+        heldKeys[action] = nil
     end
 end
 
@@ -406,7 +586,9 @@ local function bindLabel(name)
 end
 
 for _, name in ipairs(bindOrder) do
+    bindLabel(name)
     bindButtons[name].MouseButton1Click:Connect(function()
+        if mobileOnly then return end
         bindMode = name
         bindButtons[name].Text = name .. ": PRESS KEY"
         stateLabel.Text = "Tekan tombol keyboard untuk " .. name .. "."
@@ -414,13 +596,14 @@ for _, name in ipairs(bindOrder) do
 end
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if not bindMode then return end
+    if not bindMode or mobileOnly then return end
     if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
         keybinds[bindMode] = input.KeyCode
         local name = bindMode
         bindMode = nil
         bindLabel(name)
-        stateLabel.Text = "Keybind " .. name .. " tersimpan."
+        local saved = saveConfig()
+        stateLabel.Text = saved and ("Keybind " .. name .. " tersimpan otomatis.") or ("Keybind " .. name .. " aktif; file save tidak tersedia.")
     end
 end)
 
@@ -460,27 +643,26 @@ local function huntStep()
     activeTarget = target.index
 
     local dx, dy = target.x - px, target.y - py
-    local nearX = math.abs(dx) <= 2.2
-    local nearY = math.abs(dy) <= 2.8
+    local punchInRange = math.abs(dx) <= 2.5 and math.abs(dy) <= 2.5
 
-    -- Face the ghost and move horizontally; the equipped jar remains in the hand.
-    setHeld(keybinds.Left, dx < -2.2)
-    setHeld(keybinds.Right, dx > 2.2)
-    setHeld(keybinds.Punch, true)
+    -- Move first. Punch stays released until the ghost enters the centered 5x5-tile box.
+    setHeld("Left", dx < -2.2)
+    setHeld("Right", dx > 2.2)
+    setHeld("Punch", punchInRange)
 
     -- Simple jump pulses when the target is above the player; no unverified path API is called.
-    if keybinds.Jump and dy < -2.5 and os.clock() - lastJumpAt > 0.85 then
-        setHeld(keybinds.Jump, true)
+    if actionAvailable("Jump") and dy < -2.5 and os.clock() - lastJumpAt > 0.85 then
+        setHeld("Jump", true)
         lastJumpAt = os.clock()
         task.delay(0.16, function()
-            if alive then setHeld(keybinds.Jump, false) end
+            if alive then setHeld("Jump", false) end
         end)
     end
 
-    if nearX and nearY then
-        stateLabel.Text = string.format("Menangkap ghost • slot %s • kind %s", tostring(target.index), tostring(target.kind))
+    if punchInRange then
+        stateLabel.Text = string.format("Ghost masuk area 5x5 • PUNCH AKTIF • kind %s", tostring(target.kind))
     else
-        stateLabel.Text = string.format("Mendekati ghost • slot %s • kind %s", tostring(target.index), tostring(target.kind))
+        stateLabel.Text = string.format("Mendekati ghost • Punch OFF • kind %s", tostring(target.kind))
     end
 end
 
@@ -489,7 +671,13 @@ startButton.MouseButton1Click:Connect(function()
         stopHunting("Hunting dihentikan.")
         return
     end
-    if not keybinds.Left or not keybinds.Right or not keybinds.Punch then
+    if mobileOnly then
+        refreshMobileControls()
+        if not mobileButtons.Left or not mobileButtons.Right or not mobileButtons.Punch then
+            stateLabel.Text = "Kontrol mobile Growblox belum terbaca (Left/Right/Punch). Scanner tetap aktif."
+            return
+        end
+    elseif not keybinds.Left or not keybinds.Right or not keybinds.Punch then
         stateLabel.Text = "Set Left, Right, dan Punch dulu. Jump opsional."
         return
     end
@@ -536,6 +724,7 @@ task.spawn(function()
         if os.clock() - lastRuntimeRefresh >= 1.0 then
             lastRuntimeRefresh = os.clock()
             refreshRuntime()
+            refreshMobileControls()
         end
         local ghosts = getActiveGhosts()
         countLabel.Text = "GHOST TERDETEKSI: " .. tostring(#ghosts)
@@ -571,13 +760,20 @@ task.spawn(function()
                 stopHunting("Hunt error • input dilepas demi keamanan")
             end
         elseif #ghosts > 0 and not bindMode then
-            stateLabel.Text = "Scanner aktif • ghost ditemukan • tekan Start Hunting"
+            if mobileOnly then
+                stateLabel.Text = (mobileButtons.Left and mobileButtons.Right and mobileButtons.Punch)
+                    and "Mobile siap • ghost ditemukan • tekan Start Hunting"
+                    or "Ghost ditemukan • kontrol layar belum terbaca"
+            else
+                stateLabel.Text = "Scanner aktif • ghost ditemukan • tekan Start Hunting"
+            end
         elseif #ghosts == 0 and not hunting and not bindMode then
-            stateLabel.Text = ghostSlots and "Scanner aktif • menunggu ghost" or "Scanner aktif • menunggu renderer world"
+            stateLabel.Text = mobileOnly and "Mode HP • scanner aktif • menunggu ghost"
+                or (ghostSlots and "Scanner aktif • menunggu ghost" or "Scanner aktif • menunggu renderer world")
         end
 
         task.wait(0.12)
     end
 end)
 
-print("[AGH] Loaded. Dynamic world scanner + ESP active. Bind Left/Right/Punch (Jump optional), equip Ghost Jar, then Start Hunting.")
+print("[AGH] Loaded. Dynamic scanner + 5x5 punch range + silent keybind save. On mobile, Growblox touch controls are auto-detected.")
