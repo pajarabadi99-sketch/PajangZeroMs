@@ -10,9 +10,10 @@
     Hunting:
       - Requires one-time key binding from the in-game panel (Left, Right, Punch; Jump optional).
       - Keeps the already-equipped Ghost Jar equipped; does not Tool:Activate() or fire a gun.
-      - Approaches the nearest visible ghost; once inside the 5x5 area, aims at its renderer
-        position and fires short Punch pulses without moving the player sideways.
-      - Fast jump feedback: short ascent checks; failed jumps trigger alternating horizontal route search until the player clears the blocked column.
+      - Approaches the nearest visible ghost; once inside the 5x5 area, uses a mouse-button
+        shot at the Ghost's screen position on desktop (rather than the forward-only Punch key).
+      - Longer, non-overlapping jump holds and a later ascent check prevent jump pulses being
+        cut short by the next hunt tick; failed jumps still trigger a sideways route search.
       - Reacquires renderer/player state during world transitions without restarting the script.
       - No unsupported FindHPath/goTo calls.
 
@@ -20,7 +21,8 @@
       - Ghost kind -> display-name mapping was not exposed by the runtime report, so kind is shown
         numerically instead of guessing which number means Mind Ghost. All active pooled slots are
         scanned without filtering by kind.
-      - If the game uses a non-keyboard/mobile control path, key injection may be unavailable.
+      - Desktop aimed firing requires executor mouse-button injection. Mobile keeps Growblox's
+        on-screen Punch control because touch aim injection differs by executor.
 ]]
 
 local SUPPORTED_GAME_IDS = {
@@ -389,7 +391,7 @@ local stateLabel = make("TextLabel", {
 
 local bindHeader = make("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 96), Size = UDim2.new(1, -24, 0, 18),
-    Font = Enum.Font.GothamBold, Text = "KEYBIND (klik tombol lalu tekan tombol keyboard)",
+    Font = Enum.Font.GothamBold, Text = "KEYBIND: Left / Right / Jump • Punch via mouse aim",
     TextColor3 = Color3.fromRGB(220, 185, 90), TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 }, panel)
 
@@ -407,6 +409,10 @@ for i, name in ipairs(bindOrder) do
     make("UICorner", { CornerRadius = UDim.new(0, 6) }, button)
     bindButtons[name] = button
 end
+bindButtons.Punch.Text = "Punch: MOUSE AIM"
+bindButtons.Punch.Active = false
+bindButtons.Punch.AutoButtonColor = false
+bindButtons.Punch.TextColor3 = Color3.fromRGB(255, 210, 90)
 
 local startButton = make("TextButton", {
     Size = UDim2.fromOffset(126, 30), Position = UDim2.fromOffset(12, 181),
@@ -515,40 +521,87 @@ local function getActiveGhosts()
     return list
 end
 
--- Aim the game's pointer-based shot at the Ghost's rendered screen position.
--- This moves only the aim pointer; it never moves the player character.
-local function aimAtGhost(ghost)
+-- Read the Ghost's exact screen position. Moving the pointer alone did not change
+-- the game's forward-only keyboard Punch, so desktop firing now uses a mouse press
+-- at the Ghost's rendered position instead of the Punch keybind.
+local function ghostScreenPosition(ghost)
     local frame = ghost and ghost.record and ghost.record.frame
-    if not isGuiObject(frame) then return false end
-
+    if not isGuiObject(frame) then return nil, nil end
     local ok, x, y = pcall(function()
         local position, size = frame.AbsolutePosition, frame.AbsoluteSize
         return position.X + size.X * 0.5, position.Y + size.Y * 0.5
     end)
-    if not ok or type(x) ~= "number" or type(y) ~= "number" then return false end
+    if not ok or type(x) ~= "number" or type(y) ~= "number" then return nil, nil end
+    return x, y
+end
 
+local function aimAtGhost(ghost)
+    local x, y = ghostScreenPosition(ghost)
+    if not x then return false end
     if VirtualInputManager then
         local moved = pcall(function()
             VirtualInputManager:SendMouseMoveEvent(x, y, game)
         end)
         if moved then return true end
     end
-
     if type(mousemoveabs) == "function" then
         local moved = pcall(mousemoveabs, x, y)
         if moved then return true end
     end
-
     if type(mousemoverel) == "function" then
-        local gotPosition, current = pcall(function()
-            return UserInputService:GetMouseLocation()
-        end)
+        local gotPosition, current = pcall(function() return UserInputService:GetMouseLocation() end)
         if gotPosition and current then
             local moved = pcall(mousemoverel, x - current.X, y - current.Y)
             if moved then return true end
         end
     end
+    return false
+end
 
+local mouseShotHeld = false
+local mouseShotX, mouseShotY = nil, nil
+local function releaseMouseShot()
+    if not mouseShotHeld then return end
+    if VirtualInputManager and type(VirtualInputManager.SendMouseButtonEvent) == "function" then
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(mouseShotX or 0, mouseShotY or 0, 0, false, game, 0)
+        end)
+    elseif type(mouse1release) == "function" then
+        pcall(mouse1release)
+    end
+    mouseShotHeld = false
+end
+
+local function fireMouseAtGhost(ghost, holdSeconds)
+    local x, y = ghostScreenPosition(ghost)
+    if not x then return false end
+
+    -- Prefer coordinate-based mouse input: this makes the shot direction follow
+    -- the Ghost, instead of firing the keyboard Punch straight ahead.
+    if VirtualInputManager and type(VirtualInputManager.SendMouseButtonEvent) == "function" then
+        releaseMouseShot()
+        local ok = pcall(function()
+            VirtualInputManager:SendMouseMoveEvent(x, y, game)
+            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+        end)
+        if not ok then return false end
+        mouseShotHeld, mouseShotX, mouseShotY = true, x, y
+        task.delay(holdSeconds or 0.10, releaseMouseShot)
+        return true
+    end
+
+    -- Executor fallback: move the pointer, then press/release mouse button 1.
+    if aimAtGhost(ghost) and type(mouse1press) == "function" and type(mouse1release) == "function" then
+        releaseMouseShot()
+        local ok = pcall(mouse1press)
+        if not ok then return false end
+        mouseShotHeld = true
+        task.delay(holdSeconds or 0.10, releaseMouseShot)
+        return true
+    end
+    if aimAtGhost(ghost) and type(mouse1click) == "function" then
+        return pcall(mouse1click)
+    end
     return false
 end
 
@@ -620,6 +673,7 @@ local function actionAvailable(action)
 end
 
 local function releaseAll()
+    releaseMouseShot()
     for action in pairs(heldKeys) do
         sendAction(action, false)
     end
@@ -651,13 +705,20 @@ local function bindLabel(name)
 end
 
 for _, name in ipairs(bindOrder) do
-    bindLabel(name)
-    bindButtons[name].MouseButton1Click:Connect(function()
-        if mobileOnly then return end
-        bindMode = name
-        bindButtons[name].Text = name .. ": PRESS KEY"
-        stateLabel.Text = "Tekan tombol keyboard untuk " .. name .. "."
-    end)
+    if name == "Punch" then
+        bindButtons.Punch.Text = "Punch: MOUSE AIM"
+        bindButtons.Punch.Active = false
+        bindButtons.Punch.AutoButtonColor = false
+        bindButtons.Punch.TextColor3 = Color3.fromRGB(255, 210, 90)
+    else
+        bindLabel(name)
+        bindButtons[name].MouseButton1Click:Connect(function()
+            if mobileOnly then return end
+            bindMode = name
+            bindButtons[name].Text = name .. ": PRESS KEY"
+            stateLabel.Text = "Tekan tombol keyboard untuk " .. name .. "."
+        end)
+    end
 end
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
@@ -778,7 +839,7 @@ local function huntStep()
         if rose then
             jumpState.failedAttempts = 0
             jumpState.blockedJumpX = nil
-            jumpState.nextAt = now + 0.18
+            jumpState.nextAt = now + 0.52
         else
             jumpState.failedAttempts = jumpState.failedAttempts + 1
             jumpState.blockedJumpX = jumpState.baselineX or px
@@ -787,8 +848,8 @@ local function huntStep()
                 toward = -jumpState.routeDirection
             end
             jumpState.routeDirection = toward
-            jumpState.routeFlipAt = now + 0.70
-            jumpState.nextAt = now + 0.18
+            jumpState.routeFlipAt = now + 0.80
+            jumpState.nextAt = now + 0.42
         end
     end
 
@@ -803,7 +864,7 @@ local function huntStep()
         else
             if now >= jumpState.routeFlipAt then
                 jumpState.routeDirection = -jumpState.routeDirection
-                jumpState.routeFlipAt = now + 0.70
+                jumpState.routeFlipAt = now + 0.80
             end
             setHeld("Punch", false)
             setHeld("Jump", false)
@@ -824,17 +885,19 @@ local function huntStep()
         setHeld("Left", dx < -moveTolerance)
         setHeld("Right", dx > moveTolerance)
 
-        -- Only pulse Jump when the target is above and horizontal alignment is close.
-        -- A short pulse + 0.24s feedback interval makes the response much faster.
+        -- Keep Jump held long enough for the game to complete a real jump.
+        -- While the jump is pending, do not release it on the next 0.12s hunt tick.
         local shouldJump = actionAvailable("Jump") and dy < -1.9 and math.abs(dx) <= moveTolerance
-        if shouldJump and not jumpState.pending and now >= jumpState.nextAt then
-            jumpState.pending = true
-            jumpState.baselineY = py
-            jumpState.baselineX = px
-            jumpState.checkAt = now + 0.24
-            jumpState.nextAt = now + 0.24
-            tapAction("Jump", 0.08)
-        else
+        if shouldJump then
+            if not jumpState.pending and now >= jumpState.nextAt then
+                jumpState.pending = true
+                jumpState.baselineY = py
+                jumpState.baselineX = px
+                jumpState.checkAt = now + 0.40
+                jumpState.nextAt = now + 0.40
+                tapAction("Jump", 0.20)
+            end
+        elseif not jumpState.pending then
             setHeld("Jump", false)
         end
         stateLabel.Text = "Mengejar Ghost • gerak cepat • Punch OFF"
@@ -848,15 +911,25 @@ local function huntStep()
 
     local aimed = aimAtGhost(target)
     if aimed then
-        -- Rapid, non-overlapping Punch taps. Aim is refreshed every hunt tick.
+        -- Desktop: click exactly at the Ghost's screen position. Mobile: retain
+        -- the native on-screen Punch button because touch injection is executor-specific.
         if now >= shotState.nextShotAt then
-            tapAction("Punch", 0.075)
-            shotState.nextShotAt = now + 0.14
+            local fired = false
+            if mobileOnly then
+                fired = tapAction("Punch", 0.16)
+            else
+                fired = fireMouseAtGhost(target, 0.10)
+            end
+            shotState.nextShotAt = now + 0.16
+            if not fired then
+                stateLabel.Text = "Aim terdeteksi, tetapi input mouse tidak didukung executor"
+                return
+            end
         end
-        stateLabel.Text = string.format("Diam • aim mengikuti Ghost • rapid Punch • kind %s", tostring(target.kind))
+        stateLabel.Text = string.format("Diam • mouse aim ke Ghost • rapid shot • kind %s", tostring(target.kind))
     else
         setHeld("Punch", false)
-        stateLabel.Text = "Ghost dekat • executor belum mendukung arah pointer aim"
+        stateLabel.Text = "Ghost dekat • posisi aim belum terbaca"
     end
 end
 
@@ -871,8 +944,8 @@ startButton.MouseButton1Click:Connect(function()
             stateLabel.Text = "Kontrol mobile Growblox belum terbaca (Left/Right/Punch). Scanner tetap aktif."
             return
         end
-    elseif not keybinds.Left or not keybinds.Right or not keybinds.Punch then
-        stateLabel.Text = "Set Left, Right, dan Punch dulu. Jump opsional."
+    elseif not keybinds.Left or not keybinds.Right then
+        stateLabel.Text = "Set Left dan Right dulu. Punch memakai mouse aim; Jump opsional."
         return
     end
     local px, py = playerPosition()
@@ -970,4 +1043,4 @@ task.spawn(function()
     end
 end)
 
-print("[AGH] Loaded. Dynamic scanner + 5x5 rapid aimed pulses + fast adaptive jump routing + silent keybind save.")
+print("[AGH] Loaded V6. Jump hold fixed + desktop mouse-click aiming + mobile native Punch + dynamic scanner.")
