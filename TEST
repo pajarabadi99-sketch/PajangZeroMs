@@ -1,345 +1,320 @@
---[[
-AUTO GHOST HUNTER - GROWBLOX DIAGNOSTIC
-Purpose: inspect actual live NPC/ghost data and rendered sprites.
-This is a diagnostic build, NOT an auto-hunt build. It does not move,
-punch, place items, or call game remotes.
-Supported Growblox GameIds: 10793936695 and 10773501077.
-]]
+-- AUTO GHOST HUNTER / GROWBLOX - RUNTIME PROBE 2
+-- Read-only inspection. Does not move, punch, place items, call game API methods,
+-- or modify game state. It inspects the runtime root exposed by the game.
 
 if not game:IsLoaded() then game.Loaded:Wait() end
+local Players = game:GetService("Players")
+local LP = Players.LocalPlayer
+if not LP then repeat task.wait(0.1); LP = Players.LocalPlayer until LP end
 
-local allowed = { [10793936695] = true, [10773501077] = true }
-if not allowed[tonumber(game.GameId) or 0] then
-    warn(string.format("[AGH DIAG] Wrong game | PlaceId=%s GameId=%s", tostring(game.PlaceId), tostring(game.GameId)))
+local ALLOWED = { [10793936695] = true, [10773501077] = true }
+if not ALLOWED[tonumber(game.GameId) or 0] then
+    warn("[AGH Probe] Growblox GameId tidak cocok: " .. tostring(game.GameId))
     return
 end
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Workspace = game:GetService("Workspace")
-local CollectionService = game:GetService("CollectionService")
-local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
-local Env = (getgenv and getgenv()) or _G
-
-if Env.__AGHDiag and Env.__AGHDiag.Gui then
-    pcall(function() Env.__AGHDiag.Gui:Destroy() end)
+local ENV = (getgenv and getgenv()) or _G
+if ENV.__AGH_Probe2 and ENV.__AGH_Probe2.Unload then
+    pcall(ENV.__AGH_Probe2.Unload)
 end
 
-local function lower(v) return string.lower(tostring(v or "")) end
-local function has(s, word) return string.find(lower(s), word, 1, true) ~= nil end
-local function safe(fn, fallback)
-    local ok, value = pcall(fn)
-    if ok then return value end
-    return fallback
+local state = { lines = {}, scanned = 0, root = nil, totalNodes = 0, coordTables = 0, keywordTables = 0 }
+local function out(s)
+    state.lines[#state.lines + 1] = tostring(s)
 end
-local function typeName(v)
-    local ok, result = pcall(typeof, v)
-    return ok and tostring(result) or type(v)
+local function safeType(v) return type(v) end
+local function safeStr(v)
+    local t = type(v)
+    if t == "string" then return string.format("%q", v:sub(1, 80)) end
+    if t == "number" or t == "boolean" or v == nil then return tostring(v) end
+    return "<" .. t .. ">"
 end
-local function tableCount(t)
-    if type(t) ~= "table" then return 0 end
-    local n = 0
-    for _ in pairs(t) do n += 1 end
-    return n
-end
-local function pathOf(obj, depth)
-    local parts, node = {}, obj
-    for _ = 1, depth or 4 do
-        if not node then break end
-        table.insert(parts, 1, tostring(node.Name or node.ClassName or "?"))
-        node = node.Parent
+local function keysOf(t, cap)
+    local r, n = {}, 0
+    if type(t) ~= "table" then return r end
+    for k, v in next, t do
+        n = n + 1
+        if #r < (cap or 50) then
+            r[#r + 1] = tostring(k) .. ":" .. type(v)
+        end
+        if n > 5000 then break end
     end
-    return table.concat(parts, "/")
+    table.sort(r)
+    return r, n
 end
-
-local function guiParent()
-    if type(gethui) == "function" then
-        local ok, value = pcall(gethui)
-        if ok and value then return value end
-    end
-    local pg = safe(function() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
-    if pg then return pg end
-    return safe(function() return game:GetService("CoreGui") end)
-end
-
-local parent = guiParent()
-if not parent then
-    warn("[AGH DIAG] Tidak bisa membuat GUI. Lihat output console.")
-end
-
-local gui, reportLabel, statusLabel
-if parent then
-    gui = Instance.new("ScreenGui")
-    gui.Name = "AGH_Growblox_Diagnostic"
-    gui.ResetOnSpawn = false
-    gui.IgnoreGuiInset = true
-    gui.DisplayOrder = 100000
-    gui.Parent = parent
-
-    local frame = Instance.new("Frame")
-    frame.Name = "Panel"
-    frame.Size = UDim2.fromOffset(520, 430)
-    frame.Position = UDim2.new(0.5, -260, 0.5, -215)
-    frame.BackgroundColor3 = Color3.fromRGB(15, 16, 18)
-    frame.BackgroundTransparency = 0.10
-    frame.BorderSizePixel = 0
-    frame.Parent = gui
-    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
-    local outline = Instance.new("UIStroke", frame)
-    outline.Color = Color3.fromRGB(255, 198, 35)
-    outline.Thickness = 1.3
-
-    local title = Instance.new("TextLabel")
-    title.BackgroundTransparency = 1
-    title.Position = UDim2.fromOffset(14, 8)
-    title.Size = UDim2.new(1, -28, 0, 24)
-    title.Font = Enum.Font.GothamBlack
-    title.Text = "GHOST HUNTER / DIAGNOSTIC"
-    title.TextColor3 = Color3.fromRGB(255, 198, 35)
-    title.TextSize = 14
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    title.Parent = frame
-
-    statusLabel = Instance.new("TextLabel")
-    statusLabel.BackgroundTransparency = 1
-    statusLabel.Position = UDim2.fromOffset(14, 34)
-    statusLabel.Size = UDim2.new(1, -28, 0, 20)
-    statusLabel.Font = Enum.Font.Gotham
-    statusLabel.Text = "Scanning Growblox runtime..."
-    statusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
-    statusLabel.TextSize = 10
-    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-    statusLabel.Parent = frame
-
-    reportLabel = Instance.new("TextLabel")
-    reportLabel.BackgroundColor3 = Color3.fromRGB(27, 28, 31)
-    reportLabel.BackgroundTransparency = 0.1
-    reportLabel.Position = UDim2.fromOffset(12, 58)
-    reportLabel.Size = UDim2.new(1, -24, 1, -112)
-    reportLabel.Font = Enum.Font.Code
-    reportLabel.Text = "Collecting diagnostics..."
-    reportLabel.TextColor3 = Color3.fromRGB(235, 235, 235)
-    reportLabel.TextSize = 10
-    reportLabel.TextXAlignment = Enum.TextXAlignment.Left
-    reportLabel.TextYAlignment = Enum.TextYAlignment.Top
-    reportLabel.TextWrapped = false
-    reportLabel.TextTruncate = Enum.TextTruncate.AtEnd
-    reportLabel.Parent = frame
-    Instance.new("UICorner", reportLabel).CornerRadius = UDim.new(0, 7)
-    local pad = Instance.new("UIPadding", reportLabel)
-    pad.PaddingTop = UDim.new(0, 8)
-    pad.PaddingLeft = UDim.new(0, 8)
-
-    local function makeButton(text, x, width)
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.fromOffset(width, 32)
-        b.Position = UDim2.new(0, x, 1, -42)
-        b.BackgroundColor3 = Color3.fromRGB(255, 198, 35)
-        b.BorderSizePixel = 0
-        b.Text = text
-        b.Font = Enum.Font.GothamBold
-        b.TextSize = 10
-        b.TextColor3 = Color3.fromRGB(20, 20, 20)
-        b.Parent = frame
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
-        return b
-    end
-    Env.__AGHDiag = { Gui = gui }
-    Env.__AGHDiag.RefreshButton = makeButton("REFRESH SCAN", 12, 150)
-    Env.__AGHDiag.CopyButton = makeButton("COPY REPORT", 172, 150)
-    Env.__AGHDiag.CloseButton = makeButton("CLOSE", 332, 176)
-end
-
-local latestReport = ""
-local function collectReport()
-    local lines = {}
-    local function add(s)
-        lines[#lines + 1] = tostring(s)
-    end
-    add("AUTO GHOST HUNTER - GROWBLOX LIVE DIAGNOSTIC")
-    add("PlaceId=" .. tostring(game.PlaceId) .. " | GameId=" .. tostring(game.GameId))
-    add("Time=" .. os.date("%Y-%m-%d %H:%M:%S"))
-
-    local character = LocalPlayer.Character
-    local hrp = character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("UpperTorso"))
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    add("CHARACTER=" .. tostring(character and character.Name) .. " | HRP=" .. tostring(hrp ~= nil)
-        .. " | Humanoid=" .. tostring(humanoid ~= nil)
-        .. (hrp and (" | pos=" .. tostring(hrp.Position)) or ""))
-
-    local playerGui = safe(function() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
-    local gameGui = playerGui and playerGui:FindFirstChild("GameGui")
-    local worldGui = gameGui and gameGui:FindFirstChild("World")
-    local camera = worldGui and worldGui:FindFirstChild("Camera")
-    local tiles = camera and camera:FindFirstChild("Tiles")
-    local playerView = camera and camera:FindFirstChild("PlayerView")
-    add("GUI PATH: PlayerGui=" .. tostring(playerGui ~= nil) .. " GameGui=" .. tostring(gameGui ~= nil)
-        .. " World=" .. tostring(worldGui ~= nil) .. " Camera=" .. tostring(camera ~= nil)
-        .. " Tiles=" .. tostring(tiles ~= nil) .. " PlayerView=" .. tostring(playerView ~= nil))
-
-    local ws = safe(function() return Workspace:GetDescendants() end, {}) or {}
-    local modelN, partN, namedN, humanoidModelN = 0, 0, 0, 0
-    local modelSamples = {}
-    for _, obj in ipairs(ws) do
-        if obj:IsA("Model") then
-            modelN += 1
-            local hasHum = obj:FindFirstChildOfClass("Humanoid") ~= nil
-            if hasHum then humanoidModelN += 1 end
-            if has(obj.Name, "ghost") or has(obj.Name, "npc") or has(obj.Name, "spirit")
-                or has(obj.Name, "entity") or has(obj.Name, "mind") then
-                namedN += 1
-                if #modelSamples < 30 then
-                    modelSamples[#modelSamples + 1] = string.format("MODEL %s | humanoid=%s | path=%s",
-                        obj.Name, tostring(hasHum), pathOf(obj, 5))
-                end
-            end
-        elseif obj:IsA("BasePart") then
-            partN += 1
-            if (has(obj.Name, "ghost") or has(obj.Name, "npc") or has(obj.Name, "spirit") or has(obj.Name, "mind")) and #modelSamples < 40 then
-                modelSamples[#modelSamples + 1] = "PART " .. obj.Name .. " | " .. pathOf(obj, 5)
+local function constantsOf(fn)
+    local api = (debug and debug.getconstants) or getconstants
+    if type(api) ~= "function" then return "unavailable" end
+    local ok, vals = pcall(api, fn)
+    if not ok or type(vals) ~= "table" then return "unavailable" end
+    local r = {}
+    for _, v in pairs(vals) do
+        if type(v) == "string" then
+            local s = v:lower()
+            if #v <= 90 and (s:find("ghost",1,true) or s:find("npc",1,true)
+                or s:find("entity",1,true) or s:find("avatar",1,true)
+                or s:find("world",1,true) or s:find("position",1,true)
+                or s:find("locate",1,true) or s:find("drop",1,true)
+                or s:find("punch",1,true) or s:find("attack",1,true)
+                or s:find("move",1,true) or s:find("state",1,true)
+                or s:find("sprite",1,true) or s:find("draw",1,true)) then
+                r[#r + 1] = v
             end
         end
+        if #r >= 22 then break end
     end
-    add("WORKSPACE: descendants=" .. #ws .. " | models=" .. modelN .. " | parts=" .. partN
-        .. " | named NPC/Ghost=" .. namedN .. " | modelsWithHumanoid=" .. humanoidModelN)
-    for _, s in ipairs(modelSamples) do add(s) end
-
-    local imageCount, visibleImages, faintImages, guiMatches = 0, 0, 0, 0
-    local imageSamples = {}
-    if worldGui then
-        local descendants = safe(function() return worldGui:GetDescendants() end, {}) or {}
-        local tileImages = 0
-        for _, obj in ipairs(descendants) do
-            if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
-                imageCount += 1
-                local insideTiles = tiles and safe(function() return obj:IsDescendantOf(tiles) end, false)
-                if insideTiles then tileImages += 1 end
-                local visible = safe(function() return obj.Visible end, false)
-                local trans = safe(function() return obj.ImageTransparency end, 0)
-                local image = safe(function() return obj.Image end, "")
-                if visible and image ~= "" then visibleImages += 1 end
-                if tonumber(trans) and trans >= 0.2 then faintImages += 1 end
-                local parentPath = pathOf(obj, 5)
-                local isMatch = has(obj.Name, "ghost") or has(obj.Name, "npc") or has(obj.Name, "spirit")
-                    or has(parentPath, "ghost") or has(parentPath, "npc") or has(parentPath, "entity")
-                if isMatch then guiMatches += 1 end
-                if not insideTiles and #imageSamples < 55 then
-                    imageSamples[#imageSamples + 1] = string.format("IMAGE name=%s | img=%s | vis=%s | alpha=%.2f | pos=%s | size=%s | %s",
-                        tostring(obj.Name), tostring(image), tostring(visible), tonumber(trans) or 0,
-                        tostring(obj.AbsolutePosition), tostring(obj.AbsoluteSize), parentPath)
-                end
-            end
+    return #r > 0 and table.concat(r, " | ") or "(no relevant string constants)"
+end
+local function upvaluesOf(fn)
+    local bulk = getupvalues or (debug and debug.getupvalues)
+    local single = getupvalue or (debug and debug.getupvalue)
+    local vals
+    if type(bulk) == "function" then
+        local ok, v = pcall(bulk, fn)
+        if ok and type(v) == "table" then vals = v end
+    end
+    if not vals and type(single) == "function" then
+        vals = {}
+        for i = 1, 24 do
+            local ok, a, b = pcall(single, fn, i)
+            if not ok or a == nil then break end
+            vals[i] = b ~= nil and b or a
         end
-        add("WORLD GUI: descendants=" .. #descendants .. " | images=" .. imageCount .. " | tileImages=" .. tileImages
-            .. " | visibleImages=" .. visibleImages .. " | alpha>=0.2=" .. faintImages .. " | name/path matches=" .. guiMatches)
-        add("WORLD GUI IMAGE SAMPLES (outside Tiles):")
-        for _, s in ipairs(imageSamples) do add(s) end
+    end
+    if type(vals) ~= "table" then return "unavailable" end
+    local r, n = {}, 0
+    for k, v in pairs(vals) do
+        n = n + 1
+        if type(v) == "table" then
+            local ks, count = keysOf(v, 8)
+            r[#r + 1] = tostring(k) .. "=table{" .. table.concat(ks, ",") .. (count > 8 and ",..." or "") .. "}"
+        else
+            r[#r + 1] = tostring(k) .. "=" .. type(v)
+        end
+        if #r >= 18 then break end
+    end
+    return #r > 0 and table.concat(r, " ; ") or "(no upvalues)"
+end
+
+-- Find the single runtime API table seen in the first diagnostic.
+out("AUTO GHOST HUNTER - GROWBLOX RUNTIME PROBE 2")
+out("PlaceId=" .. tostring(game.PlaceId) .. " | GameId=" .. tostring(game.GameId))
+out("Time=" .. os.date("%Y-%m-%d %H:%M:%S"))
+out("Character=" .. tostring(LP.Character ~= nil) .. " | Workspace descendants=" .. tostring(#workspace:GetDescendants()))
+
+local gcApi = getgc
+if type(gcApi) ~= "function" then
+    out("GETGC: unavailable")
+else
+    local ok, objects = pcall(gcApi, true)
+    if not ok or type(objects) ~= "table" then
+        out("GETGC ERROR: " .. tostring(objects))
     else
-        add("WORLD GUI: NOT FOUND")
-    end
-
-    local tags = safe(function() return CollectionService:GetAllTags() end, {}) or {}
-    local tagSamples = {}
-    for _, tag in ipairs(tags) do
-        if has(tag, "npc") or has(tag, "ghost") or has(tag, "entity") or has(tag, "spirit") then
-            tagSamples[#tagSamples + 1] = tostring(tag)
-        end
-    end
-    add("COLLECTION TAGS: total=" .. #tags .. " | relevant=" .. table.concat(tagSamples, ", "))
-    for _, tag in ipairs(tagSamples) do
-        local objs = safe(function() return CollectionService:GetTagged(tag) end, {}) or {}
-        add("TAG " .. tag .. " count=" .. #objs)
-        for i = 1, math.min(#objs, 10) do add("  " .. pathOf(objs[i], 5) .. " [" .. objs[i].ClassName .. "]") end
-    end
-
-    local remotes = safe(function() return ReplicatedStorage:GetDescendants() end, {}) or {}
-    local remoteSamples = {}
-    for _, obj in ipairs(remotes) do
-        if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-            local n = lower(obj.Name)
-            if string.find(n, "ghost", 1, true) or string.find(n, "npc", 1, true)
-                or string.find(n, "punch", 1, true) or string.find(n, "attack", 1, true)
-                or string.find(n, "tile", 1, true) then
-                remoteSamples[#remoteSamples + 1] = pathOf(obj, 6) .. " [" .. obj.ClassName .. "]"
-            end
-        end
-    end
-    add("RELEVANT REMOTES: " .. (#remoteSamples > 0 and table.concat(remoteSamples, " ; ") or "none named ghost/npc/punch/attack/tile"))
-
-    add("GLOBAL API: getNPCList=" .. tostring(type(getNPCList) == "function")
-        .. " | GetNPCList=" .. tostring(type(GetNPCList) == "function")
-        .. " | getLocal=" .. tostring(type(getLocal) == "function")
-        .. " | FindPath=" .. tostring(type(FindPath) == "function")
-        .. " | getgc=" .. tostring(type(getgc) == "function"))
-
-    local worldTableMatches, gcKeySamples = 0, {}
-    if type(getgc) == "function" then
-        local ok, objects = pcall(getgc, true)
-        if ok and type(objects) == "table" then
-            add("GETGC: objects=" .. #objects)
-            local checked = 0
-            local keyWords = { "npc", "ghost", "entity", "actor", "sprite", "mob", "world", "client" }
-            for _, value in pairs(objects) do
-                checked += 1
-                if type(value) == "table" then
-                    local keys, relevant = {}, false
-                    for k, v in pairs(value) do
-                        local ks = tostring(k)
-                        keys[#keys + 1] = ks .. ":" .. type(v)
-                        for _, word in ipairs(keyWords) do
-                            if has(ks, word) then relevant = true end
-                        end
-                        if #keys >= 28 then break end
+        out("GETGC objects=" .. tostring(#objects))
+        local matches, gcKeyHits = {}, {}
+        local interestingKeys = {"ghost", "ghosts", "ghostList", "npc", "npcs", "npcList",
+            "entity", "entities", "entityList", "actors", "mobs", "characters", "players", "worldEntities"}
+        for _, obj in pairs(objects) do
+            if type(obj) == "table" then
+                local locate = rawget(obj, "locate")
+                local drops = rawget(obj, "drops")
+                local say = rawget(obj, "say")
+                local world = rawget(obj, "world")
+                local menu = rawget(obj, "menuUI")
+                if type(locate) == "function" and type(drops) == "function"
+                    and type(say) == "function" and type(world) == "table" and type(menu) == "table" then
+                    matches[#matches + 1] = obj
+                end
+                for _, key in ipairs(interestingKeys) do
+                    local value = rawget(obj, key)
+                    if value ~= nil then
+                        gcKeyHits[#gcKeyHits + 1] = { key = key, value = value }
+                        if #gcKeyHits >= 40 then break end
                     end
-                    if relevant then
-                        worldTableMatches += 1
-                        if #gcKeySamples < 35 then
-                            gcKeySamples[#gcKeySamples + 1] = "TABLE keys=" .. table.concat(keys, ", ")
+                end
+            end
+            if #matches >= 4 and #gcKeyHits >= 40 then break end
+        end
+        out("ROOT API MATCHES=" .. tostring(#matches))
+        state.root = matches[1]
+        if state.root then
+            local root = state.root
+            local rkeys, rc = keysOf(root, 100)
+            out("ROOT KEYS count=" .. tostring(rc) .. ": " .. table.concat(rkeys, " | "))
+            for _, name in ipairs({"locate", "drops", "say"}) do
+                local fn = rawget(root, name)
+                if type(fn) == "function" then
+                    out("FUNCTION " .. name .. " constants=" .. constantsOf(fn))
+                    out("FUNCTION " .. name .. " upvalues=" .. upvaluesOf(fn))
+                end
+            end
+
+            local seen = {}
+            local nodeCap = 180
+            local function inspectTable(path, t, depth, parentKey)
+                if type(t) ~= "table" or seen[t] or state.totalNodes >= nodeCap then return end
+                seen[t] = true
+                state.totalNodes = state.totalNodes + 1
+                local ks, count = keysOf(t, 36)
+                local names = {}
+                for _, entry in ipairs(ks) do names[#names + 1] = entry end
+                out(string.rep("  ", depth) .. path .. " [keys=" .. tostring(count) .. "] " .. table.concat(names, " | "))
+
+                local x, y = rawget(t, "x"), rawget(t, "y")
+                if type(x) == "number" and type(y) == "number" then
+                    state.coordTables = state.coordTables + 1
+                    out(string.rep("  ", depth) .. "  COORD x=" .. tostring(x) .. " y=" .. tostring(y)
+                        .. " id=" .. safeStr(rawget(t,"id")) .. " name=" .. safeStr(rawget(t,"name"))
+                        .. " type=" .. safeStr(rawget(t,"type")) .. " kind=" .. safeStr(rawget(t,"kind")))
+                end
+
+                local keywordHit = false
+                for k, v in next, t do
+                    if type(k) == "string" then
+                        local q = k:lower()
+                        if q:find("ghost",1,true) or q:find("npc",1,true) or q:find("entity",1,true)
+                            or q:find("mob",1,true) or q:find("monster",1,true) or q:find("spirit",1,true)
+                            or q:find("actor",1,true) or q:find("avatar",1,true) then
+                            keywordHit = true
+                            out(string.rep("  ", depth) .. "  KEYWORD FIELD " .. k .. "=" .. type(v)
+                                .. (type(v) == "table" and (" entries=" .. tostring(select(2, keysOf(v, 0)))) or ""))
                         end
                     end
                 end
-                if checked >= 30000 then break end
+                if keywordHit then state.keywordTables = state.keywordTables + 1 end
+
+                if depth >= 3 then return end
+                local priority = {"world", "menuUI", "avatar", "body", "player", "players", "npc", "npcs",
+                    "entities", "entity", "actors", "mobs", "ghosts", "ghost", "objects", "sprites", "active",
+                    "state", "locate", "drops", "map", "render", "camera", "view", "physics", "data"}
+                for _, key in ipairs(priority) do
+                    local child = rawget(t, key)
+                    if type(child) == "table" then inspectTable(path .. "." .. key, child, depth + 1, key) end
+                end
+                -- Inspect first few array/object entries for likely NPC records, not full tile grids.
+                local inspected = 0
+                for k, child in next, t do
+                    if type(child) == "table" and type(k) == "number" then
+                        inspected = inspected + 1
+                        if inspected <= 4 then inspectTable(path .. "[" .. tostring(k) .. "]", child, depth + 1, "array") end
+                    elseif type(child) == "table" and type(k) == "string" then
+                        local q = k:lower()
+                        if (q:find("npc",1,true) or q:find("ghost",1,true) or q:find("entity",1,true)
+                            or q:find("actor",1,true) or q:find("sprite",1,true) or q:find("avatar",1,true)
+                            or q:find("player",1,true) or q:find("object",1,true) or q:find("mob",1,true)) then
+                            inspectTable(path .. "." .. k, child, depth + 1, k)
+                        end
+                    end
+                    if state.totalNodes >= nodeCap then break end
+                end
             end
-            add("GETGC TABLES WITH RELEVANT KEY NAMES=" .. worldTableMatches)
-            for _, s in ipairs(gcKeySamples) do add(s) end
+
+            inspectTable("API.world", rawget(root,"world"), 0, "world")
+            inspectTable("API.menuUI", rawget(root,"menuUI"), 0, "menuUI")
+            out("SUMMARY inspectedTables=" .. tostring(state.totalNodes)
+                .. " coordinateTables=" .. tostring(state.coordTables)
+                .. " keywordTables=" .. tostring(state.keywordTables))
         else
-            add("GETGC: call failed: " .. tostring(objects))
+            out("ROOT API TABLE NOT FOUND")
         end
-    else
-        add("GETGC: unavailable")
-    end
 
-    add("END REPORT")
-    return table.concat(lines, "\n")
-end
-
-local function refresh()
-    local ok, result = pcall(collectReport)
-    if not ok then
-        latestReport = "DIAGNOSTIC ERROR: " .. tostring(result)
-    else
-        latestReport = result
-    end
-    if reportLabel then reportLabel.Text = latestReport end
-    if statusLabel then statusLabel.Text = "Scan selesai. Tekan COPY REPORT lalu kirim hasilnya." end
-    warn("[AGH DIAG]\n" .. latestReport)
-end
-
-if Env.__AGHDiag and Env.__AGHDiag.RefreshButton then
-    Env.__AGHDiag.RefreshButton.MouseButton1Click:Connect(refresh)
-    Env.__AGHDiag.CopyButton.MouseButton1Click:Connect(function()
-        if type(setclipboard) == "function" then
-            local ok = pcall(setclipboard, latestReport)
-            if statusLabel then statusLabel.Text = ok and "Report berhasil disalin." or "Gagal copy; cek console." end
-        else
-            if statusLabel then statusLabel.Text = "setclipboard tidak tersedia; report ada di console." end
-            warn("[AGH DIAG REPORT]\n" .. latestReport)
+        out("GC DIRECT NPC/GHOST FIELD MATCHES=" .. tostring(#gcKeyHits))
+        for i, hit in ipairs(gcKeyHits) do
+            local value = hit.value
+            if type(value) == "table" then
+                local ks, count = keysOf(value, 18)
+                out("GC FIELD " .. hit.key .. "=table keys=" .. tostring(count) .. " {" .. table.concat(ks, " | ") .. "}")
+                local sample
+                for k, v in next, value do
+                    if type(v) == "table" then
+                        local vk, vc = keysOf(v, 12)
+                        sample = "sample[" .. tostring(k) .. "] keys=" .. tostring(vc) .. " {" .. table.concat(vk, " | ") .. "}"
+                        break
+                    end
+                end
+                if sample then out("  " .. sample) end
+            else
+                out("GC FIELD " .. hit.key .. "=" .. safeStr(value))
+            end
+            if i >= 24 then break end
         end
-    end)
-    Env.__AGHDiag.CloseButton.MouseButton1Click:Connect(function()
-        if gui then pcall(function() gui:Destroy() end) end
-        Env.__AGHDiag = nil
-    end)
+    end
 end
 
-refresh()
+local report = table.concat(state.lines, "\n")
+local guiParent
+pcall(function() if type(gethui) == "function" then guiParent = gethui() end end)
+if not guiParent then guiParent = LP:WaitForChild("PlayerGui") end
+local old = guiParent:FindFirstChild("AGH_RuntimeProbe2")
+if old then pcall(function() old:Destroy() end) end
+local gui = Instance.new("ScreenGui")
+gui.Name = "AGH_RuntimeProbe2"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 1000000
+gui.Parent = guiParent
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(520, 330)
+frame.Position = UDim2.new(0.5, -260, 0.5, -165)
+frame.BackgroundColor3 = Color3.fromRGB(18,19,22)
+frame.BackgroundTransparency = 0.08
+frame.BorderSizePixel = 0
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0,10)
+local title = Instance.new("TextLabel")
+title.BackgroundTransparency = 1
+title.Position = UDim2.fromOffset(12,8)
+title.Size = UDim2.new(1,-24,0,26)
+title.Font = Enum.Font.GothamBold
+title.Text = "AGH / RUNTIME PROBE 2"
+title.TextColor3 = Color3.fromRGB(255,198,35)
+title.TextSize = 15
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+local box = Instance.new("TextBox")
+box.Position = UDim2.fromOffset(12,40)
+box.Size = UDim2.new(1,-24,1,-92)
+box.BackgroundColor3 = Color3.fromRGB(29,30,34)
+box.TextColor3 = Color3.fromRGB(235,235,235)
+box.TextSize = 10
+box.Font = Enum.Font.Code
+box.TextXAlignment = Enum.TextXAlignment.Left
+box.TextYAlignment = Enum.TextYAlignment.Top
+box.TextWrapped = false
+box.MultiLine = true
+box.ClearTextOnFocus = false
+box.TextEditable = false
+box.Text = report
+box.Parent = frame
+local copy = Instance.new("TextButton")
+copy.Position = UDim2.new(0,12,1,-42)
+copy.Size = UDim2.new(0.62,-6,0,30)
+copy.BackgroundColor3 = Color3.fromRGB(255,198,35)
+copy.TextColor3 = Color3.fromRGB(20,20,20)
+copy.Font = Enum.Font.GothamBold
+copy.TextSize = 11
+copy.Text = "COPY REPORT"
+copy.Parent = frame
+Instance.new("UICorner", copy).CornerRadius = UDim.new(0,7)
+local close = Instance.new("TextButton")
+close.Position = UDim2.new(0.62,6,1,-42)
+close.Size = UDim2.new(0.38,-18,0,30)
+close.BackgroundColor3 = Color3.fromRGB(54,55,60)
+close.TextColor3 = Color3.new(1,1,1)
+close.Font = Enum.Font.GothamBold
+close.TextSize = 11
+close.Text = "CLOSE"
+close.Parent = frame
+Instance.new("UICorner", close).CornerRadius = UDim.new(0,7)
+copy.MouseButton1Click:Connect(function()
+    local clipboard = setclipboard or toclipboard
+    if type(clipboard) == "function" then
+        local ok = pcall(clipboard, report)
+        copy.Text = ok and "COPIED" or "COPY FAILED"
+    else
+        copy.Text = "NO CLIPBOARD API"
+        box:CaptureFocus()
+    end
+end)
+close.MouseButton1Click:Connect(function() gui:Destroy() end)
+ENV.__AGH_Probe2 = { Unload = function() pcall(function() gui:Destroy() end) end }
+warn("[AGH Probe 2] Selesai. Tekan COPY REPORT dan kirim hasilnya.")
