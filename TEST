@@ -1,5 +1,5 @@
 --[[
-AGH / GROWBLOX MASTER RUNTIME PROBE
+AGH / GROWBLOX MASTER RUNTIME PROBE - NO SORT V2
 One-pass, READ-ONLY inspection for the Auto Ghost Hunter project.
 It does NOT call game movement, punch, placement, Ghost manager methods, or remotes.
 It inspects runtime roots, world tables, ghost renderer, input/punch closures,
@@ -79,7 +79,7 @@ local function sortedKeys(t, cap)
         total = total + 1
         if #keys < (cap or 100) then keys[#keys + 1] = tostring(k) end
     end
-    table.sort(keys)
+    -- Intentionally unsorted: executor tables may contain mixed key types.
     return keys, total
 end
 local function tableSummary(t, cap)
@@ -89,7 +89,7 @@ local function tableSummary(t, cap)
         n = n + 1
         if #keys < (cap or 18) then keys[#keys + 1] = tostring(k) .. "=" .. type(v) end
     end
-    table.sort(keys)
+    -- Intentionally unsorted: executor tables may contain mixed key types.
     return "table entries=" .. tostring(n) .. " {" .. table.concat(keys, " | ") .. (n > #keys and " | ..." or "") .. "}"
 end
 
@@ -189,20 +189,7 @@ local function inspectFn(label, fn, maxUps, maxTableEntries)
     local ups = getUpvalues(fn)
     local ids = {}
     for k in pairs(ups) do ids[#ids+1] = k end
-    -- Use a strict total ordering for mixed numeric/string upvalue keys.
-    -- The previous chained boolean expression could be non-transitive
-    -- (e.g. numeric keys compared numerically in one pair, lexically in another).
-    local function upvalueKeyLess(a, b)
-        local ta, tb = type(a), type(b)
-        local rank = { number = 1, string = 2, boolean = 3 }
-        local ra, rb = rank[ta] or 9, rank[tb] or 9
-        if ra ~= rb then return ra < rb end
-        if ta == "number" then return a < b end
-        if ta == "string" then return a < b end
-        if ta == "boolean" then return a == false and b == true end
-        return tostring(a) < tostring(b)
-    end
-    table.sort(ids, upvalueKeyLess)
+    -- Keep native pairs() order; do not sort executor upvalue keys.
     out("upvalue count=" .. tostring(#ids))
     for n, k in ipairs(ids) do
         if n > (maxUps or 24) then out("  ... remaining upvalues omitted"); break end
@@ -230,7 +217,7 @@ local function inspectFn(label, fn, maxUps, maxTableEntries)
     end
 end
 
-out("AGH / GROWBLOX MASTER RUNTIME PROBE")
+out("AGH / GROWBLOX MASTER RUNTIME PROBE - NO SORT V2")
 out("PlaceId=" .. tostring(game.PlaceId) .. " | GameId=" .. tostring(game.GameId) .. " | " .. os.date("%Y-%m-%d %H:%M:%S"))
 out("Character=" .. tostring(LP.Character ~= nil) .. " | Backpack=" .. tostring(LP:FindFirstChildOfClass("Backpack") ~= nil))
 out("Workspace descendants=" .. tostring(#workspace:GetDescendants()))
@@ -240,7 +227,7 @@ local pg = LP:FindFirstChildOfClass("PlayerGui")
 if pg then
     local names = {}
     for _, child in ipairs(pg:GetChildren()) do names[#names+1] = child.Name .. "<" .. child.ClassName .. ">" end
-    table.sort(names)
+    -- Keep discovery order; sorting is unnecessary for this report.
     out("PLAYERGUI children=" .. table.concat(names, " | "))
     local gg = pg:FindFirstChild("GameGui")
     if gg then
@@ -305,7 +292,7 @@ if root then
     out("ROOT fields (all)")
     local rk = {}
     for k in next, root do rk[#rk+1] = k end
-    table.sort(rk, function(a,b) return tostring(a)<tostring(b) end)
+    -- Keep native pairs() order; avoid executor-specific sort comparator failures.
     for _, k in ipairs(rk) do
         local v = rawget(root, k)
         out("  " .. tostring(k) .. "=" .. short(v))
@@ -315,7 +302,7 @@ if root then
     out("WORLD keys " .. tableSummary(world, 220))
     local worldKeyNames = {}
     for k in next, world do worldKeyNames[#worldKeyNames+1] = k end
-    table.sort(worldKeyNames, function(a,b) return tostring(a)<tostring(b) end)
+    -- Keep native pairs() order; avoid executor-specific sort comparator failures.
     for _, k in ipairs(worldKeyNames) do
         local v = rawget(world,k)
         if type(k)=="string" and hasAny(k,{"ghost","npc","mob","actor","entity","player","tile","sprite","object","item","pos","view","camera","layer","world","move","path","punch","use","place","inv","bag","avatar","body","spawn","area","effect"}) then
@@ -364,11 +351,11 @@ for _, fn in ipairs(functions) do
     if hits >= 2 then
         local names = {}
         for k in pairs(found) do names[#names+1]=k end
-        table.sort(names)
+        -- Keep discovery order; sorting is unnecessary for this report.
         scored[#scored+1] = {fn=fn,hits=hits,names=table.concat(names,", "),const=constText(fn,3000)}
     end
 end
-table.sort(scored,function(a,b) return a.hits>b.hits end)
+-- Keep closure discovery order; sorting is not required for diagnostics.
 out("RELEVANT CLOSURES total="..tostring(#scored).." (top 22 shown)")
 for i=1,math.min(#scored,22) do
     local s=scored[i]
