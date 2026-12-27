@@ -1,30 +1,26 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V7 FAST RESPONSE
+    AUTO GHOST HUNTER - GROWBLOX V9
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
-      - Dynamically reacquires pooled ghost renderer records from each active world.
-      - Uses each record's frame/x/y/kind values; does not use Workspace NPCs.
-      - Also checks for a GUI object named BossGhost.
+      - Dynamically reacquires the pooled ghost renderer from each active world.
+      - Uses renderer frame/x/y/kind; does not assume Workspace NPCs.
+      - Shows a box and tracer for visible Ghosts.
 
     Hunting:
-      - Requires one-time key binding from the in-game panel (Left, Right, Punch; Jump optional).
-      - Keeps the already-equipped Ghost Jar equipped; does not Tool:Activate() or fire a gun.
-      - Approaches the nearest visible ghost; inside the 5x5 area it moves the aim pointer only,
-        then taps the bound Punch key. It never clicks the mouse at the ESP overlay.
-      - Longer, non-overlapping jump holds and a later ascent check prevent jump pulses being
-        cut short by the next hunt tick; failed jumps still trigger a sideways route search.
-      - Reacquires renderer/player state during world transitions without restarting the script.
-      - Adds a tracer line from the center of the game view to each visible Ghost.
-      - No unsupported FindHPath/goTo calls.
+      - Configures Left, Right, Down, Punch, and optional Jump keybinds; saves them silently.
+      - Keeps the equipped Ghost Jar; does not activate a Tool or fire a gun.
+      - Chases horizontal X and vertical tile-row Y together.
+      - Jumps toward upper Ghosts while maintaining horizontal movement.
+      - Starts Down+Jump descent when close enough to a lower Ghost, while correcting X.
+      - Requires a close X distance and matching Y row before rapid Punch.
+      - Tracks the selected Ghost with pointer movement; sends no mouse click.
+      - Reacquires runtime state when the player changes world.
 
-    Notes:
-      - Ghost kind -> display-name mapping was not exposed by the runtime report, so kind is shown
-        numerically instead of guessing which number means Mind Ghost. All active pooled slots are
-        scanned without filtering by kind.
-      - Desktop aiming uses pointer movement + the bound Punch key; no mouse-button click is sent.
-        A fully pointer-free aim needs a verified native Growblox aim API. Mobile uses the native
-        on-screen Punch control because touch aim injection differs by executor.
+    Limitations:
+      - Down+Jump depends on Growblox platform collision/control behavior and needs in-game testing.
+      - Pointer tracking is not proof of Growblox native aim; a native aim API signature has not been verified.
+      - Ghost kind is shown numerically because the kind mapping is unknown.
 ]]
 
 local SUPPORTED_GAME_IDS = {
@@ -51,7 +47,7 @@ local VirtualInputManager = safeGetService("VirtualInputManager")
 local alive = true
 local hunting = false
 local bindMode = nil
-local keybinds = { Left = nil, Right = nil, Punch = nil, Jump = nil }
+local keybinds = { Left = nil, Right = nil, Down = nil, Punch = nil, Jump = nil }
 local heldKeys = {}
 local activeTarget = nil
 local httpService = safeGetService("HttpService")
@@ -73,7 +69,7 @@ local function applySavedConfig(data)
     local saved = data.keybinds or data
     if type(saved) ~= "table" then return false end
     local applied = false
-    for _, action in ipairs({ "Left", "Right", "Punch", "Jump" }) do
+    for _, action in ipairs({ "Left", "Right", "Down", "Punch", "Jump" }) do
         local keyName = saved[action]
         if type(keyName) == "string" and keyName ~= "" then
             local ok, key = pcall(function() return Enum.KeyCode[keyName] end)
@@ -106,8 +102,8 @@ local function loadConfig()
 end
 
 local function saveConfig()
-    local data = { version = 1, keybinds = {} }
-    for _, action in ipairs({ "Left", "Right", "Punch", "Jump" }) do
+    local data = { version = 2, keybinds = {} }
+    for _, action in ipairs({ "Left", "Right", "Down", "Punch", "Jump" }) do
         local key = keybinds[action]
         if key then data.keybinds[action] = key.Name end
     end
@@ -285,10 +281,11 @@ end
 -- On touch-only devices, try to reuse Growblox's own on-screen control buttons.
 -- This avoids asking phone users to bind physical keyboard keys.
 local mobileOnly = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
-local mobileButtons = { Left = nil, Right = nil, Punch = nil, Jump = nil }
+local mobileButtons = { Left = nil, Right = nil, Down = nil, Punch = nil, Jump = nil }
 local mobileAliases = {
     Left = { "left", "moveleft", "arrowleft" },
     Right = { "right", "moveright", "arrowright" },
+    Down = { "down", "movedown", "arrowdown", "drop" },
     Punch = { "punch", "attack", "melee", "hit" },
     Jump = { "jump" },
 }
@@ -304,7 +301,7 @@ local function refreshMobileControls()
     end
     if not mobileRoot then return end
 
-    local found = { Left = nil, Right = nil, Punch = nil, Jump = nil }
+    local found = { Left = nil, Right = nil, Down = nil, Punch = nil, Jump = nil }
     local ok, descendants = pcall(function() return mobileRoot:GetDescendants() end)
     if not ok then return end
     for _, item in ipairs(descendants) do
@@ -353,7 +350,7 @@ local function make(className, props, parent)
 end
 
 local panel = make("Frame", {
-    Name = "Panel", Size = UDim2.fromOffset(286, 244), Position = UDim2.new(0, 22, 0.38, 0),
+    Name = "Panel", Size = UDim2.fromOffset(286, 266), Position = UDim2.new(0, 22, 0.34, 0),
     BackgroundColor3 = Color3.fromRGB(15, 16, 19), BackgroundTransparency = 0.10,
     BorderSizePixel = 0, Active = true,
 }, screenGui)
@@ -393,12 +390,12 @@ local stateLabel = make("TextLabel", {
 
 local bindHeader = make("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 96), Size = UDim2.new(1, -24, 0, 18),
-    Font = Enum.Font.GothamBold, Text = "KEYBIND: Left / Right / Punch / Jump",
+    Font = Enum.Font.GothamBold, Text = "KEYBIND: Left / Right / Down / Punch / Jump",
     TextColor3 = Color3.fromRGB(220, 185, 90), TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 }, panel)
 
 local bindButtons = {}
-local bindOrder = { "Left", "Right", "Punch", "Jump" }
+local bindOrder = { "Left", "Right", "Punch", "Jump", "Down" }
 for i, name in ipairs(bindOrder) do
     local col = (i - 1) % 2
     local row = math.floor((i - 1) / 2)
@@ -413,14 +410,14 @@ for i, name in ipairs(bindOrder) do
 end
 
 local startButton = make("TextButton", {
-    Size = UDim2.fromOffset(126, 30), Position = UDim2.fromOffset(12, 181),
+    Size = UDim2.fromOffset(126, 30), Position = UDim2.fromOffset(12, 207),
     BackgroundColor3 = Color3.fromRGB(157, 112, 16), BorderSizePixel = 0,
     Font = Enum.Font.GothamBold, Text = "START HUNTING", TextSize = 10,
     TextColor3 = Color3.fromRGB(255, 255, 255),
 }, panel)
 make("UICorner", { CornerRadius = UDim.new(0, 7) }, startButton)
 local stopButton = make("TextButton", {
-    Size = UDim2.fromOffset(126, 30), Position = UDim2.fromOffset(146, 181),
+    Size = UDim2.fromOffset(126, 30), Position = UDim2.fromOffset(146, 207),
     BackgroundColor3 = Color3.fromRGB(70, 39, 34), BorderSizePixel = 0,
     Font = Enum.Font.GothamBold, Text = "STOP", TextSize = 10,
     TextColor3 = Color3.fromRGB(255, 230, 225),
@@ -428,8 +425,8 @@ local stopButton = make("TextButton", {
 make("UICorner", { CornerRadius = UDim.new(0, 7) }, stopButton)
 
 local footer = make("TextLabel", {
-    BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 216), Size = UDim2.new(1, -24, 0, 20),
-    Font = Enum.Font.Gotham, Text = "Config keybind auto-save • Ghost Jar equipped.", TextColor3 = Color3.fromRGB(145, 145, 145),
+    BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 241), Size = UDim2.new(1, -24, 0, 18),
+    Font = Enum.Font.Gotham, Text = "Down = drop platform • Ghost Jar equipped.", TextColor3 = Color3.fromRGB(145, 145, 145),
     TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 }, panel)
 
@@ -580,14 +577,14 @@ end
 local function aimAtGhost(ghost)
     local x, y = ghostScreenPosition(ghost)
     if not x then return false end
+    if type(mousemoveabs) == "function" then
+        local moved = pcall(mousemoveabs, x, y)
+        if moved then return true end
+    end
     if VirtualInputManager then
         local moved = pcall(function()
             VirtualInputManager:SendMouseMoveEvent(x, y, game)
         end)
-        if moved then return true end
-    end
-    if type(mousemoveabs) == "function" then
-        local moved = pcall(mousemoveabs, x, y)
         if moved then return true end
     end
     if type(mousemoverel) == "function" then
@@ -752,6 +749,7 @@ local jumpState = {
     targetIndex = nil,
 }
 local shotState = { targetIndex = nil, nextShotAt = 0 }
+local descendState = { targetIndex = nil, pending = false, baselineY = nil, checkAt = 0, nextAt = 0, failedAttempts = 0 }
 
 local function tapAction(action, holdSeconds)
     if not actionAvailable(action) then return false end
@@ -776,6 +774,14 @@ local function resetTargetActions(targetIndex)
         jumpState.nextAt = 0
         jumpState.routeFlipAt = 0
     end
+    if descendState.targetIndex ~= targetIndex then
+        descendState.targetIndex = targetIndex
+        descendState.pending = false
+        descendState.baselineY = nil
+        descendState.nextAt = 0
+        descendState.failedAttempts = 0
+        setHeld("Down", false)
+    end
 end
 
 local function huntStep()
@@ -788,6 +794,7 @@ local function huntStep()
         shotState.targetIndex = nil
         jumpState.pending = false
         jumpState.blockedJumpX = nil
+        descendState.pending = false
         stateLabel.Text = ghostSlots
             and "Hunting aktif • menunggu Ghost muncul"
             or "World berganti / renderer dimuat • hunting menunggu"
@@ -799,6 +806,7 @@ local function huntStep()
         releaseAll()
         activeTarget = nil
         jumpState.pending = false
+        descendState.pending = false
         stateLabel.Text = "World sedang dimuat • menunggu posisi player"
         return
     end
@@ -814,107 +822,165 @@ local function huntStep()
 
     local now = os.clock()
     local dx, dy = target.x - px, target.y - py
-    local moveTolerance = 1.15
-    local nearX = math.abs(dx) <= 2.5
-    local nearY = math.abs(dy) <= 2.5
-    local punchInRange = nearX and nearY
+    local MOVE_X = 0.85
+    local ROW_Y_TOLERANCE = 0.78
+    local ATTACK_X_RANGE = 2.5
+    local DROP_START_X_RANGE = 2.35
 
-    -- Verify the jump quickly. A successful jump gets a short cooldown; a failed
-    -- jump records the blocked X column and forces a route search before retrying.
+    -- Growblox coordinates: X is horizontal; Y is the tile row/height.
+    -- Chase X and Y together. Never require perfect X alignment before beginning
+    -- a jump toward an upper Ghost; for a lower Ghost, initiate a drop once close
+    -- enough horizontally, while still allowing horizontal correction mid-drop.
+    local sameTileRowY = math.abs(dy) <= ROW_Y_TOLERANCE
+    local punchInRange = math.abs(dx) <= ATTACK_X_RANGE and sameTileRowY
+
+    local pointerTracked = false
+    if not mobileOnly then pointerTracked = aimAtGhost(target) end
+
+    -- Finish evaluating the previous upward jump without delaying horizontal chase.
     if jumpState.pending and now >= jumpState.checkAt then
-        local rose = jumpState.baselineY and (jumpState.baselineY - py >= 0.30)
+        local rose = jumpState.baselineY and (jumpState.baselineY - py >= 0.28)
         jumpState.pending = false
         if rose then
             jumpState.failedAttempts = 0
             jumpState.blockedJumpX = nil
-            jumpState.nextAt = now + 0.52
+            jumpState.nextAt = now + 0.48
         else
             jumpState.failedAttempts = jumpState.failedAttempts + 1
-            jumpState.blockedJumpX = jumpState.baselineX or px
-            local toward = dx >= 0 and 1 or -1
-            if math.abs(dx) < 0.35 and jumpState.failedAttempts % 2 == 0 then
-                toward = -jumpState.routeDirection
+            jumpState.nextAt = now + 0.48
+            -- Only classify an overhead obstruction when already near the target
+            -- column. If X is still far away, keep pursuing instead of sidestepping.
+            if math.abs(dx) <= 2.5 then
+                jumpState.blockedJumpX = jumpState.baselineX or px
+                jumpState.routeDirection = dx > 0.15 and 1 or (dx < -0.15 and -1 or 1)
+                jumpState.routeFlipAt = now + 0.65
+            else
+                jumpState.blockedJumpX = nil
             end
-            jumpState.routeDirection = toward
-            jumpState.routeFlipAt = now + 0.80
-            jumpState.nextAt = now + 0.42
         end
     end
 
-    -- If the same overhead column blocked a jump, walk sideways and alternate
-    -- direction until the player has cleared it by roughly one tile.
-    if jumpState.blockedJumpX ~= nil and not punchInRange then
-        local clearedColumn = math.abs(px - jumpState.blockedJumpX) >= 0.90
+    -- If a ceiling/block prevents an upward jump near the target column, make a
+    -- short lateral detour; then resume diagonal pursuit toward the Ghost.
+    if dy < -ROW_Y_TOLERANCE and jumpState.blockedJumpX ~= nil then
+        local clearedColumn = math.abs(px - jumpState.blockedJumpX) >= 0.95
         if clearedColumn then
             jumpState.blockedJumpX = nil
             jumpState.failedAttempts = 0
             jumpState.nextAt = math.min(jumpState.nextAt, now + 0.05)
         else
             if now >= jumpState.routeFlipAt then
-                jumpState.routeDirection = -jumpState.routeDirection
-                jumpState.routeFlipAt = now + 0.80
+                -- Prefer moving toward the target; only flip if the target is almost
+                -- exactly above us and the first side-step did not clear the block.
+                if math.abs(dx) <= 0.25 then
+                    jumpState.routeDirection = -jumpState.routeDirection
+                else
+                    jumpState.routeDirection = dx > 0 and 1 or -1
+                end
+                jumpState.routeFlipAt = now + 0.65
             end
             setHeld("Punch", false)
+            setHeld("Down", false)
             setHeld("Jump", false)
             setHeld("Left", jumpState.routeDirection < 0)
             setHeld("Right", jumpState.routeDirection > 0)
-            stateLabel.Text = "Ada block • mencari jalur samping sebelum lompat"
+            stateLabel.Text = "Ghost di atas • menghindari block lalu lanjut naik"
             return
         end
     end
 
+    -- Always keep horizontal movement responsive while the target is vertically
+    -- offset. This is the key change: jumping/dropping no longer waits for exact X.
+    setHeld("Left", dx < -MOVE_X)
+    setHeld("Right", dx > MOVE_X)
+
     if punchInRange then
-        jumpState.blockedJumpX = nil
-    end
-
-    -- Outside the 5x5 attack area, travel first. Punch remains released.
-    if not punchInRange then
-        setHeld("Punch", false)
-        setHeld("Left", dx < -moveTolerance)
-        setHeld("Right", dx > moveTolerance)
-
-        -- Keep Jump held long enough for the game to complete a real jump.
-        -- While the jump is pending, do not release it on the next 0.12s hunt tick.
-        local shouldJump = actionAvailable("Jump") and dy < -1.9 and math.abs(dx) <= moveTolerance
-        if shouldJump then
-            if not jumpState.pending and now >= jumpState.nextAt then
-                jumpState.pending = true
-                jumpState.baselineY = py
-                jumpState.baselineX = px
-                jumpState.checkAt = now + 0.40
-                jumpState.nextAt = now + 0.40
-                tapAction("Jump", 0.20)
+        setHeld("Down", false)
+        setHeld("Jump", false)
+        setHeld("Left", false)
+        setHeld("Right", false)
+        local aimed = mobileOnly and true or (pointerTracked or aimAtGhost(target))
+        if aimed then
+            if now >= shotState.nextShotAt then
+                local fired = tapAction("Punch", mobileOnly and 0.12 or 0.075)
+                shotState.nextShotAt = now + 0.14
+                if not fired then
+                    stateLabel.Text = "Ghost dalam jangkauan, tetapi tombol Punch belum tersedia"
+                    return
+                end
             end
-        elseif not jumpState.pending then
-            setHeld("Jump", false)
+            stateLabel.Text = string.format("Sejajar Tile Y • rapid Punch • kind %s", tostring(target.kind))
+        else
+            setHeld("Punch", false)
+            stateLabel.Text = "Ghost dekat • pointer tracking tidak tersedia"
         end
-        stateLabel.Text = "Mengejar Ghost • gerak cepat • Punch OFF"
         return
     end
 
-    -- In range: stop movement. Only the pointer/aim is moved toward the Ghost.
-    setHeld("Left", false)
-    setHeld("Right", false)
-    setHeld("Jump", false)
+    setHeld("Punch", false)
 
-    local aimed = mobileOnly and true or aimAtGhost(target)
-    if aimed then
-        -- Pointer movement is used only as the game's aim direction. Actual Punch
-        -- is a keyboard/native mobile control tap: no mouse click is ever sent,
-        -- so the ESP label cannot receive the shot.
-        if now >= shotState.nextShotAt then
-            local fired = tapAction("Punch", mobileOnly and 0.12 or 0.075)
-            shotState.nextShotAt = now + 0.14
-            if not fired then
-                stateLabel.Text = "Arah Ghost terbaca, tetapi tombol Punch belum tersedia"
-                return
+    -- Ghost is above (smaller Y): jump while moving left/right toward its X.
+    -- No more requirement that abs(dx) <= 1.15 before a jump can start.
+    if dy < -ROW_Y_TOLERANCE then
+        setHeld("Down", false)
+        if actionAvailable("Jump") and not jumpState.pending and now >= jumpState.nextAt then
+            jumpState.pending = true
+            jumpState.baselineY = py
+            jumpState.baselineX = px
+            jumpState.checkAt = now + 0.42
+            jumpState.nextAt = now + 0.42
+            tapAction("Jump", 0.22)
+        end
+        stateLabel.Text = "Mengejar Ghost ke Tile Y lebih tinggi • bergerak + lompat"
+        return
+    end
+
+    -- Ghost is below (larger Y): keep walking toward X. Once within a small
+    -- horizontal window, pulse Down+Jump to pass through the platform. Do not
+    -- freeze the horizontal controls while the descent is being checked.
+    if dy > ROW_Y_TOLERANCE then
+        if descendState.pending and now >= descendState.checkAt then
+            local movedDown = descendState.baselineY and (py - descendState.baselineY >= 0.35)
+            descendState.pending = false
+            if movedDown then
+                descendState.failedAttempts = 0
+                descendState.nextAt = now + 0.28
+            else
+                descendState.failedAttempts = descendState.failedAttempts + 1
+                descendState.nextAt = now + math.min(0.90, 0.42 + descendState.failedAttempts * 0.12)
             end
         end
-        stateLabel.Text = string.format("Diam • aim mengikuti Ghost • rapid Punch • kind %s", tostring(target.kind))
-    else
-        setHeld("Punch", false)
-        stateLabel.Text = "Ghost dekat • posisi aim belum terbaca"
+
+        if math.abs(dx) <= DROP_START_X_RANGE
+            and actionAvailable("Down") and actionAvailable("Jump")
+            and not descendState.pending and now >= descendState.nextAt then
+            descendState.pending = true
+            descendState.baselineY = py
+            descendState.checkAt = now + 0.48
+            descendState.nextAt = now + 0.48
+            setHeld("Down", true)
+            tapAction("Jump", 0.18)
+            task.delay(0.25, function()
+                if alive then setHeld("Down", false) end
+            end)
+            stateLabel.Text = "Ghost di bawah • turun sambil koreksi Tile X"
+        elseif math.abs(dx) > DROP_START_X_RANGE then
+            setHeld("Down", false)
+            stateLabel.Text = "Mengejar Ghost • mendekati jalur turun"
+        elseif not actionAvailable("Down") or not actionAvailable("Jump") then
+            setHeld("Down", false)
+            stateLabel.Text = "Ghost di bawah • perlu kontrol Down + Jump"
+        else
+            stateLabel.Text = "Mencari pijakan turun ke Tile Y Ghost"
+        end
+        return
     end
+
+    -- Vertically aligned but still outside the attack radius: continue horizontal chase.
+    setHeld("Down", false)
+    setHeld("Jump", false)
+    stateLabel.Text = pointerTracked and "Mengejar Ghost pada Tile Y yang sama • Punch OFF"
+        or "Mengejar Ghost • menunggu sejajar Tile Y"
 end
 
 startButton.MouseButton1Click:Connect(function()
@@ -948,7 +1014,7 @@ stopButton.MouseButton1Click:Connect(function()
 end)
 
 local minimized = false
-local fullPanelSize = UDim2.fromOffset(286, 244)
+local fullPanelSize = UDim2.fromOffset(286, 266)
 minimizeButton.MouseButton1Click:Connect(function()
     minimized = not minimized
     for _, child in ipairs(panel:GetChildren()) do
@@ -1033,4 +1099,4 @@ task.spawn(function()
     end
 end)
 
-print("[AGH] Loaded V7. Pointer aim + key Punch (no mouse click) + Ghost tracer ESP + jump fix + dynamic scanner.")
+print("[AGH] Loaded V9. Simultaneous Tile X/Y chase + vertical jump/drop + tracer ESP.")
