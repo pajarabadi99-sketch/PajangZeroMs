@@ -1,1903 +1,345 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX
-    GUI: black / yellow, semi-transparent, draggable.
-
-    Mechanic: walk to the ghost, place Ghost Jar on the character's right,
-    then repeatedly call Growblox's native Punch function toward the ghost.
-    Does not use Tool:Activate(), mouse1press(), FindHPath, or A*.
-
-    Uses Growblox native SetTile + Punch functions when available.
-    Ghost Jar item id: 3720 (Growtopia-compatible item database).
-
-    This is client-side automation. It requires replicated ghost instances
-    and Growblox native state/input/Punch functions discoverable by getgc().
-    Detection first uses getNPCList/GetNPCList when the executor exposes it,
-    then falls back to Growblox Workspace / 2D canvas / world data scans.
-    Movement uses FindPath/findPath when exposed, otherwise WorldMenu input.
-    Startup errors are kept visible in a diagnostic panel.
+AUTO GHOST HUNTER - GROWBLOX DIAGNOSTIC
+Purpose: inspect actual live NPC/ghost data and rendered sprites.
+This is a diagnostic build, NOT an auto-hunt build. It does not move,
+punch, place items, or call game remotes.
+Supported Growblox GameIds: 10793936695 and 10773501077.
 ]]
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 
--- ===================== GROWBLOX GAME LOCK =====================
--- Cocokkan dengan game.GameId seperti loader Sein.
--- Growblox GameIds yang diizinkan: 10793936695 dan 10773501077.
-local ALLOWED_GAME_IDS = {
-    [10793936695] = true,
-    [10773501077] = true,
-}
-
-local currentGameId = tonumber(game.GameId) or 0
-local currentPlaceId = tonumber(game.PlaceId) or 0
-
-if not ALLOWED_GAME_IDS[currentGameId] then
-    warn(string.format(
-        "[Auto Ghost Hunter] Wrong game. Growblox only. Current PlaceId=%s | GameId=%s",
-        tostring(currentPlaceId), tostring(currentGameId)
-    ))
+local allowed = { [10793936695] = true, [10773501077] = true }
+if not allowed[tonumber(game.GameId) or 0] then
+    warn(string.format("[AGH DIAG] Wrong game | PlaceId=%s GameId=%s", tostring(game.PlaceId), tostring(game.GameId)))
     return
 end
 
-print(string.format(
-    "[Auto Ghost Hunter] Growblox verified | PlaceId=%s | GameId=%s",
-    tostring(currentPlaceId), tostring(currentGameId)
-))
-
--- ===================== BOOTSTRAP & GUI DIAGNOSTIC =====================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
-
-local LocalPlayer = Players.LocalPlayer
-if not LocalPlayer then
-    repeat task.wait(0.1); LocalPlayer = Players.LocalPlayer until LocalPlayer
-end
-
-local function testGuiParent(root)
-    if not root then return false end
-    local probe
-    local ok = pcall(function()
-        probe = Instance.new("ScreenGui")
-        probe.Name = "AGH_ParentProbe"
-        probe.Parent = root
-    end)
-    local accepted = ok and probe and probe.Parent == root
-    if probe then pcall(function() probe:Destroy() end) end
-    return accepted == true
-end
-
-local function chooseGuiParent()
-    local candidates = {}
-    if type(gethui) == "function" then
-        local ok, root = pcall(gethui)
-        if ok and root then table.insert(candidates, { root, "gethui" }) end
-    end
-    local pg
-    pcall(function() pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
-    if not pg then pcall(function() pg = LocalPlayer:WaitForChild("PlayerGui", 8) end) end
-    if pg then table.insert(candidates, { pg, "PlayerGui" }) end
-    local core
-    pcall(function() core = game:GetService("CoreGui") end)
-    if core then table.insert(candidates, { core, "CoreGui" }) end
-    for _, candidate in ipairs(candidates) do
-        if testGuiParent(candidate[1]) then return candidate[1], candidate[2] end
-    end
-    return nil, "none"
-end
-
-local bootGui, bootText
-local bootParent, bootParentName = chooseGuiParent()
-if bootParent then
-    pcall(function()
-        bootGui = Instance.new("ScreenGui")
-        bootGui.Name = "AutoGhostHunterBoot"
-        bootGui.ResetOnSpawn = false
-        bootGui.DisplayOrder = 1000000
-        bootGui.IgnoreGuiInset = true
-        bootGui.Parent = bootParent
-        local panel = Instance.new("Frame")
-        panel.Size = UDim2.fromOffset(330, 104)
-        panel.Position = UDim2.new(0.5, -165, 0.18, 0)
-        panel.BackgroundColor3 = Color3.fromRGB(17, 18, 20)
-        panel.BackgroundTransparency = 0.10
-        panel.BorderSizePixel = 0
-        panel.Parent = bootGui
-        Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
-        local stroke = Instance.new("UIStroke", panel)
-        stroke.Color = Color3.fromRGB(255, 198, 35)
-        stroke.Transparency = 0.2
-        bootText = Instance.new("TextLabel")
-        bootText.BackgroundTransparency = 1
-        bootText.Position = UDim2.fromOffset(12, 10)
-        bootText.Size = UDim2.new(1, -24, 1, -20)
-        bootText.Font = Enum.Font.GothamMedium
-        bootText.TextSize = 12
-        bootText.TextWrapped = true
-        bootText.TextColor3 = Color3.fromRGB(255, 220, 120)
-        bootText.TextXAlignment = Enum.TextXAlignment.Left
-        bootText.TextYAlignment = Enum.TextYAlignment.Center
-        bootText.Text = "AUTO GHOST HUNTER\nStarting..."
-        bootText.Parent = panel
-    end)
-end
-
-local function bootStatus(message)
-    local value = "AUTO GHOST HUNTER\n" .. tostring(message)
-    if bootText then pcall(function() bootText.Text = value end) end
-    warn("[Auto Ghost Hunter] " .. tostring(message))
-end
-
-if not bootParent then
-    warn("[Auto Ghost Hunter] GUI parent tidak bisa digunakan. Executor menolak gethui, PlayerGui, dan CoreGui.")
-    return
-end
-
-bootStatus("Growblox verified | GameId=" .. tostring(game.GameId) .. " | GUI=" .. tostring(bootParentName))
-
-local startupOk, startupError = xpcall(function()
+local CollectionService = game:GetService("CollectionService")
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local Env = (getgenv and getgenv()) or _G
-if Env.__AutoGhostHunter and Env.__AutoGhostHunter.Unload then
-    pcall(Env.__AutoGhostHunter.Unload)
+
+if Env.__AGHDiag and Env.__AGHDiag.Gui then
+    pcall(function() Env.__AGHDiag.Gui:Destroy() end)
 end
 
-local Session = {
-    Running = false,
-    Unloaded = false,
-    Captured = 0,
-    Detected = 0,
-    Connections = {},
-    Highlights = {},
-    KnownGhosts = setmetatable({}, { __mode = "k" }),
-    NextJarAt = 0,
-    LastStatus = "Siap mencari ghost",
-    MoveKeys = { left = false, right = false, jump = false },
-    Phase = "idle",
-    ActiveTarget = nil,
-    MissingScans = 0,
-}
-Env.__AutoGhostHunter = Session
-
-local CONFIG = {
-    GhostJarId = 3720,
-    ScanInterval = 0.85,
-    AttackInterval = 0.35,
-    JarCooldown = 8,
-    -- Growblox memakai canvas 2D. Scan seluruh world, bukan radius studs.
-    MaxDistance = math.huge,
-    JarActivateDelay = 2.1,
-    MaxTableEntries = 1200,
-    ApproachOffset = 2.15,       -- berdiri di kiri ghost; jar berada di kanan karakter
-    ApproachTolerance = 0.32,
-    MoveRefresh = 0.10,
-    FacePulse = 0.14,
-    JarRightSearch = 3,          -- jika tile tepat di kanan terisi, cari tile kosong berikutnya
-    MissingConfirmScans = 3,
-    PunchInterval = 0.22,
-    StallJumpAfter = 0.85,
-    PathRefresh = 1.1,
-    PathFinishDistance = 2.8,
-    NativeNPCScan = true,
-}
-
-do
-    local findId = findItemID
-    if type(findId) ~= "function" then findId = FindItemID end
-    if type(findId) == "function" then
-        local ok, itemId = pcall(findId, "Ghost Jar")
-        if ok and tonumber(itemId) then CONFIG.GhostJarId = tonumber(itemId) end
+local function lower(v) return string.lower(tostring(v or "")) end
+local function has(s, word) return string.find(lower(s), word, 1, true) ~= nil end
+local function safe(fn, fallback)
+    local ok, value = pcall(fn)
+    if ok then return value end
+    return fallback
+end
+local function typeName(v)
+    local ok, result = pcall(typeof, v)
+    return ok and tostring(result) or type(v)
+end
+local function tableCount(t)
+    if type(t) ~= "table" then return 0 end
+    local n = 0
+    for _ in pairs(t) do n += 1 end
+    return n
+end
+local function pathOf(obj, depth)
+    local parts, node = {}, obj
+    for _ = 1, depth or 4 do
+        if not node then break end
+        table.insert(parts, 1, tostring(node.Name or node.ClassName or "?"))
+        node = node.Parent
     end
+    return table.concat(parts, "/")
 end
 
-local COLORS = {
-    Background = Color3.fromRGB(15, 16, 18),
-    Panel = Color3.fromRGB(25, 26, 29),
-    Yellow = Color3.fromRGB(255, 198, 35),
-    YellowDark = Color3.fromRGB(190, 135, 12),
-    Text = Color3.fromRGB(245, 245, 245),
-    Muted = Color3.fromRGB(165, 168, 174),
-    Green = Color3.fromRGB(104, 220, 145),
-    Red = Color3.fromRGB(245, 105, 95),
-}
-
-local function track(connection)
-    table.insert(Session.Connections, connection)
-    return connection
+local function guiParent()
+    if type(gethui) == "function" then
+        local ok, value = pcall(gethui)
+        if ok and value then return value end
+    end
+    local pg = safe(function() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
+    if pg then return pg end
+    return safe(function() return game:GetService("CoreGui") end)
 end
 
-local function safeGuiParent()
-    local root, source = chooseGuiParent()
-    assert(root, "GUI parent tidak tersedia (gethui/PlayerGui/CoreGui ditolak)")
-    return root, source
+local parent = guiParent()
+if not parent then
+    warn("[AGH DIAG] Tidak bisa membuat GUI. Lihat output console.")
 end
 
-local function getCharacter()
+local gui, reportLabel, statusLabel
+if parent then
+    gui = Instance.new("ScreenGui")
+    gui.Name = "AGH_Growblox_Diagnostic"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 100000
+    gui.Parent = parent
+
+    local frame = Instance.new("Frame")
+    frame.Name = "Panel"
+    frame.Size = UDim2.fromOffset(520, 430)
+    frame.Position = UDim2.new(0.5, -260, 0.5, -215)
+    frame.BackgroundColor3 = Color3.fromRGB(15, 16, 18)
+    frame.BackgroundTransparency = 0.10
+    frame.BorderSizePixel = 0
+    frame.Parent = gui
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+    local outline = Instance.new("UIStroke", frame)
+    outline.Color = Color3.fromRGB(255, 198, 35)
+    outline.Thickness = 1.3
+
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.fromOffset(14, 8)
+    title.Size = UDim2.new(1, -28, 0, 24)
+    title.Font = Enum.Font.GothamBlack
+    title.Text = "GHOST HUNTER / DIAGNOSTIC"
+    title.TextColor3 = Color3.fromRGB(255, 198, 35)
+    title.TextSize = 14
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = frame
+
+    statusLabel = Instance.new("TextLabel")
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Position = UDim2.fromOffset(14, 34)
+    statusLabel.Size = UDim2.new(1, -28, 0, 20)
+    statusLabel.Font = Enum.Font.Gotham
+    statusLabel.Text = "Scanning Growblox runtime..."
+    statusLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
+    statusLabel.TextSize = 10
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    statusLabel.Parent = frame
+
+    reportLabel = Instance.new("TextLabel")
+    reportLabel.BackgroundColor3 = Color3.fromRGB(27, 28, 31)
+    reportLabel.BackgroundTransparency = 0.1
+    reportLabel.Position = UDim2.fromOffset(12, 58)
+    reportLabel.Size = UDim2.new(1, -24, 1, -112)
+    reportLabel.Font = Enum.Font.Code
+    reportLabel.Text = "Collecting diagnostics..."
+    reportLabel.TextColor3 = Color3.fromRGB(235, 235, 235)
+    reportLabel.TextSize = 10
+    reportLabel.TextXAlignment = Enum.TextXAlignment.Left
+    reportLabel.TextYAlignment = Enum.TextYAlignment.Top
+    reportLabel.TextWrapped = false
+    reportLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    reportLabel.Parent = frame
+    Instance.new("UICorner", reportLabel).CornerRadius = UDim.new(0, 7)
+    local pad = Instance.new("UIPadding", reportLabel)
+    pad.PaddingTop = UDim.new(0, 8)
+    pad.PaddingLeft = UDim.new(0, 8)
+
+    local function makeButton(text, x, width)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.fromOffset(width, 32)
+        b.Position = UDim2.new(0, x, 1, -42)
+        b.BackgroundColor3 = Color3.fromRGB(255, 198, 35)
+        b.BorderSizePixel = 0
+        b.Text = text
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 10
+        b.TextColor3 = Color3.fromRGB(20, 20, 20)
+        b.Parent = frame
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+        return b
+    end
+    Env.__AGHDiag = { Gui = gui }
+    Env.__AGHDiag.RefreshButton = makeButton("REFRESH SCAN", 12, 150)
+    Env.__AGHDiag.CopyButton = makeButton("COPY REPORT", 172, 150)
+    Env.__AGHDiag.CloseButton = makeButton("CLOSE", 332, 176)
+end
+
+local latestReport = ""
+local function collectReport()
+    local lines = {}
+    local function add(s)
+        lines[#lines + 1] = tostring(s)
+    end
+    add("AUTO GHOST HUNTER - GROWBLOX LIVE DIAGNOSTIC")
+    add("PlaceId=" .. tostring(game.PlaceId) .. " | GameId=" .. tostring(game.GameId))
+    add("Time=" .. os.date("%Y-%m-%d %H:%M:%S"))
+
     local character = LocalPlayer.Character
-    if not character then return nil end
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
-    local root = character:FindFirstChild("HumanoidRootPart")
-    if not humanoid or not root or humanoid.Health <= 0 then return nil end
-    return character, humanoid, root
-end
+    local hrp = character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("UpperTorso"))
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    add("CHARACTER=" .. tostring(character and character.Name) .. " | HRP=" .. tostring(hrp ~= nil)
+        .. " | Humanoid=" .. tostring(humanoid ~= nil)
+        .. (hrp and (" | pos=" .. tostring(hrp.Position)) or ""))
 
-local function lower(value)
-    return string.lower(tostring(value or ""))
-end
-
-local GHOST_WORDS = { "ghost", "spirit", "specter", "spectre", "phantom", "mindghost", "ancestorghost" }
-local NPC_WORDS = { "npc", "npcs", "entity", "entities", "mob", "mobs", "creature", "creatures", "monster", "monsters", "spirit" }
-local EXCLUDE_WORDS = { "jar", "trap", "hunter", "goggle", "gun", "pack", "button", "label" }
-
-local function hasAnyWord(value, words)
-    local n = lower(value):gsub("[%s_%-%.]", "")
-    for _, word in ipairs(words) do
-        if string.find(n, word, 1, true) then return true end
-    end
-    return false
-end
-
-local function isExcludedGhostObject(object)
-    local n = lower(object and object.Name):gsub("[%s_%-%.]", "")
-    for _, word in ipairs(EXCLUDE_WORDS) do
-        if string.find(n, word, 1, true) then return true end
-    end
-    return false
-end
-
-local function getGameCanvas()
-    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:FindFirstChild("PlayerGui")
+    local playerGui = safe(function() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
     local gameGui = playerGui and playerGui:FindFirstChild("GameGui")
     local worldGui = gameGui and gameGui:FindFirstChild("World")
     local camera = worldGui and worldGui:FindFirstChild("Camera")
     local tiles = camera and camera:FindFirstChild("Tiles")
     local playerView = camera and camera:FindFirstChild("PlayerView")
-    local tileSize = nil
-    if tiles then
-        local sample = tiles:FindFirstChildWhichIsA("ImageLabel", true)
-            or tiles:FindFirstChildWhichIsA("ImageButton", true)
-        if sample then
-            local size = sample.AbsoluteSize
-            if size.X > 0 then tileSize = size.X end
-        end
-    end
-    return {
-        playerGui = playerGui, gameGui = gameGui, worldGui = worldGui,
-        camera = camera, tiles = tiles, playerView = playerView, tileSize = tileSize,
-    }
-end
+    add("GUI PATH: PlayerGui=" .. tostring(playerGui ~= nil) .. " GameGui=" .. tostring(gameGui ~= nil)
+        .. " World=" .. tostring(worldGui ~= nil) .. " Camera=" .. tostring(camera ~= nil)
+        .. " Tiles=" .. tostring(tiles ~= nil) .. " PlayerView=" .. tostring(playerView ~= nil))
 
-local function isInside(instance, ancestor)
-    if not instance or not ancestor then return false end
-    local ok, result = pcall(function() return instance == ancestor or instance:IsDescendantOf(ancestor) end)
-    return ok and result == true
-end
-
-local function instanceHasGhostMetadata(object)
-    local ok, attrs = pcall(function() return object:GetAttributes() end)
-    if ok and type(attrs) == "table" then
-        for key, value in pairs(attrs) do
-            if hasAnyWord(key, GHOST_WORDS) or hasAnyWord(value, GHOST_WORDS) then return true end
-        end
-    end
-    local okChildren, children = pcall(function() return object:GetChildren() end)
-    if okChildren then
-        for _, child in ipairs(children) do
-            if child:IsA("StringValue") or child:IsA("ObjectValue") then
-                local val
-                pcall(function() val = child.Value end)
-                if hasAnyWord(child.Name, GHOST_WORDS) or hasAnyWord(val, GHOST_WORDS) then return true end
+    local ws = safe(function() return Workspace:GetDescendants() end, {}) or {}
+    local modelN, partN, namedN, humanoidModelN = 0, 0, 0, 0
+    local modelSamples = {}
+    for _, obj in ipairs(ws) do
+        if obj:IsA("Model") then
+            modelN += 1
+            local hasHum = obj:FindFirstChildOfClass("Humanoid") ~= nil
+            if hasHum then humanoidModelN += 1 end
+            if has(obj.Name, "ghost") or has(obj.Name, "npc") or has(obj.Name, "spirit")
+                or has(obj.Name, "entity") or has(obj.Name, "mind") then
+                namedN += 1
+                if #modelSamples < 30 then
+                    modelSamples[#modelSamples + 1] = string.format("MODEL %s | humanoid=%s | path=%s",
+                        obj.Name, tostring(hasHum), pathOf(obj, 5))
+                end
+            end
+        elseif obj:IsA("BasePart") then
+            partN += 1
+            if (has(obj.Name, "ghost") or has(obj.Name, "npc") or has(obj.Name, "spirit") or has(obj.Name, "mind")) and #modelSamples < 40 then
+                modelSamples[#modelSamples + 1] = "PART " .. obj.Name .. " | " .. pathOf(obj, 5)
             end
         end
     end
-    return false
-end
+    add("WORKSPACE: descendants=" .. #ws .. " | models=" .. modelN .. " | parts=" .. partN
+        .. " | named NPC/Ghost=" .. namedN .. " | modelsWithHumanoid=" .. humanoidModelN)
+    for _, s in ipairs(modelSamples) do add(s) end
 
-local function getGhostAncestor(object, stopAt)
-    local node, depth = object, 0
-    while node and depth < 7 do
-        if hasAnyWord(node.Name, GHOST_WORDS) then
-            if not isExcludedGhostObject(node) then return node end
-        end
-        if node == stopAt then break end
-        node = node.Parent
-        depth += 1
-    end
-    return nil
-end
-
-local function inNpcContainer(object, stopAt)
-    local node, depth = object, 0
-    while node and depth < 7 do
-        if hasAnyWord(node.Name, NPC_WORDS) then return true end
-        if node == stopAt then break end
-        node = node.Parent
-        depth += 1
-    end
-    return false
-end
-
-local function getObjectRoot(object)
-    if not object then return nil end
-    if object:IsA("BasePart") then return object end
-    if object:IsA("Model") then
-        return object.PrimaryPart
-            or object:FindFirstChild("HumanoidRootPart", true)
-            or object:FindFirstChild("Root", true)
-            or object:FindFirstChildWhichIsA("BasePart", true)
-    end
-    if object:IsA("GuiObject") then return object end
-    return nil
-end
-
-local function getWorldDataTable()
-    local cached = Session.WorldData
-    if type(cached) == "table" and type(rawget(cached, "fg")) == "table"
-        and type(rawget(cached, "bg")) == "table" then
-        if os.clock() - (Session.WorldDataCheckedAt or 0) < 8 then return cached end
-    end
-    if os.clock() - (Session.WorldDataCheckedAt or 0) < 2 then return cached end
-    Session.WorldDataCheckedAt = os.clock()
-    if type(getgc) ~= "function" then return nil end
-    local ok, objects = pcall(getgc, true)
-    if not ok or type(objects) ~= "table" then return cached end
-    -- Do not enumerate signal callbacks here: this scanner runs before the
-    -- runtime bridge is discovered, so helpers such as member/push do not yet
-    -- exist in this scope. The world-data table is located directly in getgc.
-
-    for _, value in pairs(objects) do
-        if type(value) == "table" then
-            local okWorld, isWorld = pcall(function()
-                return type(rawget(value, "fg")) == "table"
-                    and type(rawget(value, "bg")) == "table"
-                    and type(rawget(value, "w")) == "number"
-                    and type(rawget(value, "h")) == "number"
-                    and rawget(value, "spawn") ~= nil
-            end)
-            if okWorld and isWorld then
-                Session.WorldData = value
-                return value
-            end
-        end
-    end
-    return cached
-end
-
-local function tableEntityName(entry)
-    if type(entry) ~= "table" then return "" end
-    for _, key in ipairs({ "name", "Name", "type", "Type", "kind", "Kind", "class", "Class", "npcType", "entityType" }) do
-        local value = rawget(entry, key)
-        if type(value) == "string" and value ~= "" then return value end
-    end
-    return ""
-end
-
-local function tableEntityPosition(entry)
-    if type(entry) ~= "table" then return nil end
-    local x, y = tonumber(rawget(entry, "x") or rawget(entry, "posX") or rawget(entry, "tileX")),
-        tonumber(rawget(entry, "y") or rawget(entry, "posY") or rawget(entry, "tileY"))
-    local pos = rawget(entry, "pos") or rawget(entry, "position") or rawget(entry, "Position")
-    if type(pos) == "table" then
-        x = x or tonumber(rawget(pos, "x") or rawget(pos, "X"))
-        y = y or tonumber(rawget(pos, "y") or rawget(pos, "Y"))
-    elseif pos ~= nil then
-        local posType = typeof(pos)
-        if posType == "Vector2" or posType == "Vector3" then
-            x = x or tonumber(pos.X)
-            y = y or tonumber(pos.Y)
-        end
-    end
-    if x and y and x == x and y == y and math.abs(x) < 100000 and math.abs(y) < 100000 then
-        return x, y
-    end
-    return nil
-end
-
-local function scanWorldEntityTables(out, seen, info)
-    local world = getWorldDataTable()
-    if not world then
-        info.WorldTable = "tidak ditemukan"
-        return
-    end
-    info.WorldTable = "OK"
-    local checked, count = 0, 0
-    local function addRecord(record, inheritedName)
-        if type(record) ~= "table" or seen[record] then return end
-        seen[record] = true
-        local name = tableEntityName(record)
-        local ghost = hasAnyWord(name, GHOST_WORDS) or hasAnyWord(inheritedName, GHOST_WORDS)
-        if ghost then
-            local x, y = tableEntityPosition(record)
-            table.insert(out, {
-                Object = record, TableRecord = true, Confirmed = true,
-                Name = name ~= "" and name or inheritedName or "Ghost",
-                TileX = x, TileY = y, Root = nil,
-            })
-            count += 1
-        end
-    end
-    for key, value in pairs(world) do
-        checked += 1
-        if checked > CONFIG.MaxTableEntries then break end
-        local keyName = tostring(key)
-        if type(value) == "table" and (hasAnyWord(keyName, NPC_WORDS) or hasAnyWord(keyName, GHOST_WORDS)) then
-            addRecord(value, keyName)
-            local n = 0
-            for subKey, record in pairs(value) do
-                n += 1
-                if n > 300 then break end
-                if type(record) == "table" then
-                    addRecord(record, tostring(subKey))
-                    if hasAnyWord(tostring(subKey), NPC_WORDS) or hasAnyWord(tostring(subKey), GHOST_WORDS) then
-                        local nested = 0
-                        for _, entity in pairs(record) do
-                            nested += 1
-                            if nested > 200 then break end
-                            addRecord(entity, tostring(subKey))
-                        end
-                    end
+    local imageCount, visibleImages, faintImages, guiMatches = 0, 0, 0, 0
+    local imageSamples = {}
+    if worldGui then
+        local descendants = safe(function() return worldGui:GetDescendants() end, {}) or {}
+        local tileImages = 0
+        for _, obj in ipairs(descendants) do
+            if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+                imageCount += 1
+                local insideTiles = tiles and safe(function() return obj:IsDescendantOf(tiles) end, false)
+                if insideTiles then tileImages += 1 end
+                local visible = safe(function() return obj.Visible end, false)
+                local trans = safe(function() return obj.ImageTransparency end, 0)
+                local image = safe(function() return obj.Image end, "")
+                if visible and image ~= "" then visibleImages += 1 end
+                if tonumber(trans) and trans >= 0.2 then faintImages += 1 end
+                local parentPath = pathOf(obj, 5)
+                local isMatch = has(obj.Name, "ghost") or has(obj.Name, "npc") or has(obj.Name, "spirit")
+                    or has(parentPath, "ghost") or has(parentPath, "npc") or has(parentPath, "entity")
+                if isMatch then guiMatches += 1 end
+                if not insideTiles and #imageSamples < 55 then
+                    imageSamples[#imageSamples + 1] = string.format("IMAGE name=%s | img=%s | vis=%s | alpha=%.2f | pos=%s | size=%s | %s",
+                        tostring(obj.Name), tostring(image), tostring(visible), tonumber(trans) or 0,
+                        tostring(obj.AbsolutePosition), tostring(obj.AbsoluteSize), parentPath)
                 end
             end
         end
-    end
-    info.TableCandidates = count
-end
-
-local function safeField(object, key)
-    if object == nil then return nil end
-    local ok, value = pcall(function() return object[key] end)
-    if ok then return value end
-    return nil
-end
-
-local function getNativeNPCListFunction()
-    local fn = getNPCList
-    if type(fn) ~= "function" then fn = GetNPCList end
-    return type(fn) == "function" and fn or nil
-end
-
-local function getNativePlayerTilePosition()
-    local fn = getLocal
-    if type(fn) ~= "function" then fn = GetLocal end
-    if type(fn) ~= "function" then return nil end
-    local ok, localPlayer = pcall(fn)
-    if not ok or not localPlayer then return nil end
-    local px = tonumber(safeField(localPlayer, "posX"))
-    local py = tonumber(safeField(localPlayer, "posY"))
-    local pos = safeField(localPlayer, "pos")
-    if (not px or not py) and pos then
-        px = px or tonumber(safeField(pos, "x") or safeField(pos, "X"))
-        py = py or tonumber(safeField(pos, "y") or safeField(pos, "Y"))
-    end
-    if px and py and math.abs(px) < 10000000 and math.abs(py) < 10000000 then
-        return px / 32, py / 32
-    end
-    return nil
-end
-
-local function scanNativeNPCList(out, seen, info)
-    if not CONFIG.NativeNPCScan then return end
-    local fn = getNativeNPCListFunction()
-    if not fn then
-        info.NPCAPI = "tidak tersedia"
-        return
-    end
-    local ok, list = pcall(fn)
-    if not ok or type(list) ~= "table" then
-        info.NPCAPI = "error: " .. tostring(list)
-        return
+        add("WORLD GUI: descendants=" .. #descendants .. " | images=" .. imageCount .. " | tileImages=" .. tileImages
+            .. " | visibleImages=" .. visibleImages .. " | alpha>=0.2=" .. faintImages .. " | name/path matches=" .. guiMatches)
+        add("WORLD GUI IMAGE SAMPLES (outside Tiles):")
+        for _, s in ipairs(imageSamples) do add(s) end
+    else
+        add("WORLD GUI: NOT FOUND")
     end
 
-    local count, valid = 0, 0
-    for index, npc in pairs(list) do
-        count += 1
-        local pos = safeField(npc, "pos")
-        local x = tonumber(safeField(pos, "x") or safeField(pos, "X"))
-        local y = tonumber(safeField(pos, "y") or safeField(pos, "Y"))
-        if not x then x = tonumber(safeField(npc, "posX")) end
-        if not y then y = tonumber(safeField(npc, "posY")) end
-        if x and y and math.abs(x) < 10000000 and math.abs(y) < 10000000 then
-            local id = safeField(npc, "id") or safeField(npc, "ID")
-            local npcType = safeField(npc, "type") or safeField(npc, "Type")
-            local name = safeField(npc, "name") or safeField(npc, "Name")
-            local stable = "native-npc:" .. tostring(id or (tostring(npcType) .. ":" .. tostring(index)))
-            if not seen[stable] then
-                seen[stable] = true
-                local label = (type(name) == "string" and name ~= "" and name)
-                    or ("Ghost NPC " .. tostring(npcType or "?"))
-                local entry = {
-                    Object = stable,
-                    NativeNPC = true,
-                    TableRecord = true,
-                    Confirmed = true,
-                    Name = label,
-                    NpcID = id,
-                    NpcType = npcType,
-                    NativeRecord = npc,
-                    -- ClientNPC coordinates are pixel positions; convert to tile units.
-                    TileX = x / 32,
-                    TileY = y / 32,
-                    PixelX = x,
-                    PixelY = y,
-                    Root = nil,
-                }
-                table.insert(out, entry)
-                valid += 1
+    local tags = safe(function() return CollectionService:GetAllTags() end, {}) or {}
+    local tagSamples = {}
+    for _, tag in ipairs(tags) do
+        if has(tag, "npc") or has(tag, "ghost") or has(tag, "entity") or has(tag, "spirit") then
+            tagSamples[#tagSamples + 1] = tostring(tag)
+        end
+    end
+    add("COLLECTION TAGS: total=" .. #tags .. " | relevant=" .. table.concat(tagSamples, ", "))
+    for _, tag in ipairs(tagSamples) do
+        local objs = safe(function() return CollectionService:GetTagged(tag) end, {}) or {}
+        add("TAG " .. tag .. " count=" .. #objs)
+        for i = 1, math.min(#objs, 10) do add("  " .. pathOf(objs[i], 5) .. " [" .. objs[i].ClassName .. "]") end
+    end
+
+    local remotes = safe(function() return ReplicatedStorage:GetDescendants() end, {}) or {}
+    local remoteSamples = {}
+    for _, obj in ipairs(remotes) do
+        if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+            local n = lower(obj.Name)
+            if string.find(n, "ghost", 1, true) or string.find(n, "npc", 1, true)
+                or string.find(n, "punch", 1, true) or string.find(n, "attack", 1, true)
+                or string.find(n, "tile", 1, true) then
+                remoteSamples[#remoteSamples + 1] = pathOf(obj, 6) .. " [" .. obj.ClassName .. "]"
             end
         end
     end
-    info.NPCAPI = string.format("OK %d / %d", valid, count)
-    info.NativeNPCs = valid
-end
+    add("RELEVANT REMOTES: " .. (#remoteSamples > 0 and table.concat(remoteSamples, " ; ") or "none named ghost/npc/punch/attack/tile"))
 
-local function collectGhosts()
-    local ghosts, seen = {}, {}
-    local info = {
-        WorkspaceObjects = 0, CanvasObjects = 0, CanvasSprites = 0, FaintSprites = 0,
-        NameMatches = 0, NpcCandidates = 0, TableCandidates = 0,
-        Canvas = "belum siap", WorldTable = "belum dipindai",
-    }
-    scanNativeNPCList(ghosts, seen, info)
+    add("GLOBAL API: getNPCList=" .. tostring(type(getNPCList) == "function")
+        .. " | GetNPCList=" .. tostring(type(GetNPCList) == "function")
+        .. " | getLocal=" .. tostring(type(getLocal) == "function")
+        .. " | FindPath=" .. tostring(type(FindPath) == "function")
+        .. " | getgc=" .. tostring(type(getgc) == "function"))
 
-    local canvas = getGameCanvas()
-    if canvas.worldGui and canvas.camera and canvas.tiles then
-        info.Canvas = "GameGui.World.Camera"
-    elseif canvas.worldGui then
-        info.Canvas = "GameGui.World ditemukan; Camera/Tiles belum siap"
-    end
-
-    local function examine(object, rootBoundary, isCanvas)
-        local ok, class = pcall(function() return object.ClassName end)
-        if not ok then return end
-        if isCanvas then
-            info.CanvasObjects += 1
-            if object:IsA("ImageLabel") or object:IsA("ImageButton") then
-                if not isInside(object, canvas.tiles) then info.CanvasSprites += 1 end
+    local worldTableMatches, gcKeySamples = 0, {}
+    if type(getgc) == "function" then
+        local ok, objects = pcall(getgc, true)
+        if ok and type(objects) == "table" then
+            add("GETGC: objects=" .. #objects)
+            local checked = 0
+            local keyWords = { "npc", "ghost", "entity", "actor", "sprite", "mob", "world", "client" }
+            for _, value in pairs(objects) do
+                checked += 1
+                if type(value) == "table" then
+                    local keys, relevant = {}, false
+                    for k, v in pairs(value) do
+                        local ks = tostring(k)
+                        keys[#keys + 1] = ks .. ":" .. type(v)
+                        for _, word in ipairs(keyWords) do
+                            if has(ks, word) then relevant = true end
+                        end
+                        if #keys >= 28 then break end
+                    end
+                    if relevant then
+                        worldTableMatches += 1
+                        if #gcKeySamples < 35 then
+                            gcKeySamples[#gcKeySamples + 1] = "TABLE keys=" .. table.concat(keys, ", ")
+                        end
+                    end
+                end
+                if checked >= 30000 then break end
             end
+            add("GETGC TABLES WITH RELEVANT KEY NAMES=" .. worldTableMatches)
+            for _, s in ipairs(gcKeySamples) do add(s) end
         else
-            info.WorkspaceObjects += 1
+            add("GETGC: call failed: " .. tostring(objects))
         end
-
-        local ghostAncestor = getGhostAncestor(object, rootBoundary)
-        local inTileGrid = isCanvas and isInside(object, canvas.tiles)
-        -- Tile grid bisa berisi ribuan ImageLabel. Lewati inspeksi metadata untuk tile biasa;
-        -- pencocokan nama/ancestor tetap aktif agar ghost bernama khusus tidak terlewat.
-        if inTileGrid and not ghostAncestor then return end
-        local metadata = not inTileGrid and instanceHasGhostMetadata(object)
-        local npcBranch = isCanvas and inNpcContainer(object, rootBoundary)
-        local faintSprite = false
-        if isCanvas and not inTileGrid and (object:IsA("ImageLabel") or object:IsA("ImageButton")) then
-            local alpha = 0
-            pcall(function() alpha = object.ImageTransparency end)
-            if alpha >= 0.35 then
-                faintSprite = true
-                info.FaintSprites += 1
-            end
-        end
-        local spatial = object:IsA("Model") or object:IsA("BasePart") or object:IsA("GuiObject")
-        if spatial and not seen[object] then
-            local target = nil
-            if ghostAncestor then
-                local canRenderAncestor = ghostAncestor:IsA("Model") or ghostAncestor:IsA("BasePart") or ghostAncestor:IsA("GuiObject")
-                target = canRenderAncestor and ghostAncestor or object
-            elseif metadata then
-                target = object
-            end
-            if not target and (npcBranch or faintSprite)
-                and (object:IsA("Model") or object:IsA("ImageLabel") or object:IsA("ImageButton")) then
-                target = object
-                info.NpcCandidates += 1
-            end
-            if target then
-                if isExcludedGhostObject(target) then return end
-                local root = getObjectRoot(target)
-                if root then
-                    seen[target] = true
-                    local confirmed = ghostAncestor ~= nil or metadata == true
-                    table.insert(ghosts, {
-                        Object = target, Root = root, IsGui = root:IsA("GuiObject"), Canvas = isCanvas,
-                        Confirmed = confirmed,
-                    })
-                    if confirmed then
-                        info.NameMatches += 1
-                        Session.KnownGhosts[target] = true
-                    end
-                end
-            end
-        end
-    end
-
-    -- Jika API NPC native memberikan data live, gunakan sebagai sumber utama.
-    -- Fallback Workspace/Canvas/GC hanya dijalankan saat API tidak tersedia atau kosong.
-    if (tonumber(info.NativeNPCs) or 0) == 0 then
-        -- 3D Instances tetap didukung, tetapi Growblox utamanya dirender lewat UI 2D.
-        local okWs, workspaceDesc = pcall(function() return Workspace:GetDescendants() end)
-        if okWs then
-            for _, object in ipairs(workspaceDesc) do examine(object, Workspace, false) end
-        end
-
-        -- Scan semua GameGui.World termasuk container sprite selain folder Tiles.
-        if canvas.worldGui then
-            local okCanvas, descendants = pcall(function() return canvas.worldGui:GetDescendants() end)
-            if okCanvas then
-                for _, object in ipairs(descendants) do examine(object, canvas.worldGui, true) end
-            end
-        end
-
-        scanWorldEntityTables(ghosts, seen, info)
     else
-        info.NameMatches = tonumber(info.NativeNPCs) or 0
-        info.WorldTable = "native NPC list"
+        add("GETGC: unavailable")
     end
-    Session.ScanInfo = info
-    return ghosts
+
+    add("END REPORT")
+    return table.concat(lines, "\n")
 end
 
-local function clearHighlight(object)
-    local entry = Session.Highlights[object]
-    if not entry then return end
-    if entry.Highlight then pcall(function() entry.Highlight:Destroy() end) end
-    if entry.Stroke then pcall(function() entry.Stroke:Destroy() end) end
-    if entry.Marker then pcall(function() entry.Marker:Destroy() end) end
-    if entry.Label then pcall(function() entry.Label:Destroy() end) end
-    if entry.Tag then pcall(function() entry.Tag:Destroy() end) end
-    Session.Highlights[object] = nil
-end
-
-local Screen -- forward declaration; the main ScreenGui is created below.
-
-local function addHighlight(object, root, entry)
-    if Session.Highlights[object] then return end
-    local record = {
-        IsGui = root and root:IsA("GuiObject"),
-        IsTable = entry and (entry.TableRecord or entry.NativeNPC),
-    }
-    if record.IsGui then
-        local stroke = Instance.new("UIStroke")
-        stroke.Name = "AGH_GhostHighlight"
-        stroke.Color = (entry and entry.Confirmed == false) and COLORS.YellowDark or COLORS.Yellow
-        stroke.Thickness = 2
-        stroke.Transparency = 0.05
-        stroke.Parent = root
-        record.Stroke = stroke
-        record.Gui = root
-        local tag = Instance.new("TextLabel")
-        tag.Name = "AGH_GhostTag"
-        tag.BackgroundColor3 = COLORS.Background
-        tag.BackgroundTransparency = 0.16
-        tag.BorderSizePixel = 0
-        tag.Size = UDim2.fromOffset(105, 16)
-        tag.Font = Enum.Font.GothamBold
-        tag.TextSize = 9
-        tag.Text = (entry and entry.Confirmed == false) and "NPC CANDIDATE" or "GHOST"
-        tag.TextColor3 = COLORS.Yellow
-        tag.Parent = Screen
-        record.Tag = tag
-        record.Label = nil
-    elseif record.IsTable then
-        local marker = Instance.new("Frame")
-        marker.Name = "AGH_GhostDataMarker"
-        marker.BackgroundTransparency = 1
-        marker.BorderSizePixel = 0
-        marker.Size = UDim2.fromOffset(24, 24)
-        marker.Parent = Screen
-        local stroke = Instance.new("UIStroke", marker)
-        stroke.Color = (entry and entry.Confirmed == false) and COLORS.YellowDark or COLORS.Yellow
-        stroke.Thickness = 2
-        local label = Instance.new("TextLabel")
-        label.BackgroundColor3 = COLORS.Background
-        label.BackgroundTransparency = 0.15
-        label.BorderSizePixel = 0
-        label.Size = UDim2.fromOffset(120, 18)
-        label.Position = UDim2.fromOffset(-48, -20)
-        label.Font = Enum.Font.GothamBold
-        label.Text = entry and entry.Name or "GHOST DATA"
-        label.TextColor3 = COLORS.Yellow
-        label.TextSize = 10
-        label.Parent = marker
-        record.Marker = marker
-        record.Label = label
-        record.Entry = entry
+local function refresh()
+    local ok, result = pcall(collectReport)
+    if not ok then
+        latestReport = "DIAGNOSTIC ERROR: " .. tostring(result)
     else
-        local highlight = Instance.new("Highlight")
-        highlight.Name = "AGH_GhostHighlight"
-        highlight.Adornee = object
-        highlight.FillColor = COLORS.Yellow
-        highlight.OutlineColor = COLORS.Yellow
-        highlight.FillTransparency = 0.72
-        highlight.OutlineTransparency = 0.05
-        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        highlight.Parent = Workspace
-        local billboard = Instance.new("BillboardGui")
-        billboard.Name = "AGH_GhostLabel"
-        billboard.Adornee = root
-        billboard.Size = UDim2.fromOffset(150, 28)
-        billboard.StudsOffset = Vector3.new(0, 2.8, 0)
-        billboard.AlwaysOnTop = true
-        billboard.Parent = safeGuiParent()
-        local label = Instance.new("TextLabel")
-        label.BackgroundColor3 = COLORS.Background
-        label.BackgroundTransparency = 0.18
-        label.BorderSizePixel = 0
-        label.Size = UDim2.fromScale(1, 1)
-        label.Font = Enum.Font.GothamBold
-        label.Text = (entry and entry.Confirmed == false) and "NPC CANDIDATE" or "GHOST  •  TARGET"
-        label.TextColor3 = COLORS.Yellow
-        label.TextSize = 11
-        label.Parent = billboard
-        Instance.new("UICorner", label).CornerRadius = UDim.new(0, 7)
-        record.Highlight = highlight
-        record.Label = billboard
+        latestReport = result
     end
-    Session.Highlights[object] = record
+    if reportLabel then reportLabel.Text = latestReport end
+    if statusLabel then statusLabel.Text = "Scan selesai. Tekan COPY REPORT lalu kirim hasilnya." end
+    warn("[AGH DIAG]\n" .. latestReport)
 end
 
-local function updateDataMarkers()
-    local canvas = getGameCanvas()
-    if not (canvas.tiles and canvas.tileSize) then return end
-    for _, record in pairs(Session.Highlights) do
-        if record.IsGui and record.Gui and record.Tag then
-            local gui = record.Gui
-            if gui.Parent then
-                record.Tag.Position = UDim2.fromOffset(gui.AbsolutePosition.X, gui.AbsolutePosition.Y - 17)
-                record.Tag.Visible = true
-            else
-                record.Tag.Visible = false
-            end
-        elseif record.IsTable and record.Entry and record.Marker then
-            local x, y = record.Entry.TileX, record.Entry.TileY
-            if x and y then
-                local px = canvas.tiles.AbsolutePosition.X + x * canvas.tileSize
-                local py = canvas.tiles.AbsolutePosition.Y + y * canvas.tileSize
-                record.Marker.Position = UDim2.fromOffset(px, py)
-                record.Marker.Visible = true
-            else
-                record.Marker.Visible = false
-            end
-        end
-    end
-end
-
-local function getNearestGhost(ghosts)
-    local nearest, nearestDistance = nil, CONFIG.MaxDistance
-    local canvas = getGameCanvas()
-    local playerCenter
-    if canvas.playerView then
-        playerCenter = canvas.playerView.AbsolutePosition + canvas.playerView.AbsoluteSize / 2
-    end
-    local _, _, playerRoot = getCharacter()
-    local nativePX, nativePY = getNativePlayerTilePosition()
-    if not playerCenter and nativePX and canvas.tiles and canvas.tileSize then
-        playerCenter = canvas.tiles.AbsolutePosition + Vector2.new(nativePX * canvas.tileSize, nativePY * canvas.tileSize)
-    end
-    for _, ghost in ipairs(ghosts) do
-        local distance
-        if ghost.NativeNPC and nativePX and nativePY and ghost.TileX and ghost.TileY then
-            local dx, dy = ghost.TileX - nativePX, ghost.TileY - nativePY
-            distance = math.sqrt(dx * dx + dy * dy)
-        elseif ghost.Root and ghost.Root:IsA("BasePart") and playerRoot then
-            distance = (ghost.Root.Position - playerRoot.Position).Magnitude
-        elseif ghost.Root and ghost.Root:IsA("GuiObject") and playerCenter then
-            local center = ghost.Root.AbsolutePosition + ghost.Root.AbsoluteSize / 2
-            distance = (center - playerCenter).Magnitude
-        elseif ghost.TileX and ghost.TileY and canvas.tiles and canvas.tileSize and playerCenter then
-            local center = canvas.tiles.AbsolutePosition + Vector2.new(
-                (ghost.TileX + 0.5) * canvas.tileSize,
-                (ghost.TileY + 0.5) * canvas.tileSize
-            )
-            distance = (center - playerCenter).Magnitude
-        elseif ghost.TileX and ghost.TileY then
-            distance = math.abs(ghost.TileX) + math.abs(ghost.TileY)
-        end
-        if distance and distance < nearestDistance then
-            nearest, nearestDistance = ghost, distance
-        end
-    end
-    return nearest, nearestDistance
-end
-
-local function findRemoteAnywhere(remoteName)
-    -- Jalur langsung lebih cepat, tetapi fallback scan menghindari asumsi
-    -- bahwa folder selalu bernama ReplicatedStorage.Remotes.
-    local directFolder = ReplicatedStorage:FindFirstChild("Remotes")
-    local direct = directFolder and directFolder:FindFirstChild(remoteName)
-    if direct and direct:IsA("RemoteEvent") then return direct end
-
-    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-        if obj.Name == remoteName and obj:IsA("RemoteEvent") then
-            return obj
-        end
-    end
-    return nil
-end
-
--- ===================== GROWBLOX NATIVE RUNTIME BRIDGE =====================
--- Uses the same game-native state(), WorldMenu.isDown(), SetTile and Punch
--- contracts used by the user's Growblox automation script. No FindHPath/A*.
-local function member(value, key)
-    if value == nil or key == nil then return nil end
-    local valueType = type(value)
-    if valueType ~= "table" and valueType ~= "userdata" then return nil end
-    local ok, result = pcall(function() return value[key] end)
-    if ok then return result end
-    return nil
-end
-
-local function getConstants(fn)
-    local apis = {}
-    if type(getconsts) == "function" then apis[#apis + 1] = getconsts end
-    if type(getconstants) == "function" and getconstants ~= getconsts then apis[#apis + 1] = getconstants end
-    if debug and type(debug.getconstants) == "function" then apis[#apis + 1] = debug.getconstants end
-    for _, api in ipairs(apis) do
-        local ok, values = pcall(api, fn)
-        if ok and type(values) == "table" and next(values) ~= nil then return values end
-    end
-    return {}
-end
-
-local function getUpvalues(fn)
-    local apis = {}
-    if type(getupvalues) == "function" then apis[#apis + 1] = getupvalues end
-    if debug and type(debug.getupvalues) == "function" and debug.getupvalues ~= getupvalues then
-        apis[#apis + 1] = debug.getupvalues
-    end
-    for _, api in ipairs(apis) do
-        local ok, values = pcall(api, fn)
-        if ok and type(values) == "table" then return values end
-    end
-    local one = getupvalue or (debug and debug.getupvalue)
-    if type(one) == "function" then
-        local values = {}
-        for i = 1, 48 do
-            local ok, a, b = pcall(one, fn, i)
-            if not ok or a == nil then break end
-            values[i] = b ~= nil and b or a
-        end
-        return values
-    end
-    return {}
-end
-
-local function stateFunctionOK(fn)
-    if type(fn) ~= "function" then return false end
-    local ok, value = pcall(fn)
-    return ok and type(value) == "table"
-        and type(value.x) == "number" and type(value.y) == "number"
-        and value.facing ~= nil and value.vx ~= nil
-end
-
-local function inputMethod(t)
-    if type(t) ~= "table" then return nil end
-    for _, key in ipairs({ "isDown", "isKeyDown" }) do
-        local fn = member(t, key)
-        if type(fn) == "function" then
-            if type(isexecutorclosure) == "function" then
-                local checked, own = pcall(isexecutorclosure, fn)
-                local moduleLike = t == Session.WorldMenuModule
-                    or (type(member(t, "openBackpack")) == "function" and type(member(t, "ui")) == "table")
-                if checked and own and not moduleLike then continue end
-            end
-            return t, key, fn
-        end
-    end
-end
-
-local function isPunchFunction(fn)
-    if type(fn) ~= "function" then return false end
-    local hasVending, hasCrack = false, false
-    for _, c in pairs(getConstants(fn)) do
-        if type(c) == "string" then
-            local v = string.lower(c)
-            if string.find(v, "vending", 1, true)
-                and (string.find(v, "empty", 1, true) or string.find(v, "break", 1, true)) then
-                hasVending = true
-            end
-            if c == "newCrack" or c == "HarvestProvider" then hasCrack = true end
-        end
-    end
-    return hasVending and hasCrack
-end
-
-local function isSetTileFunction(fn)
-    if type(fn) ~= "function" then return false end
-    local hasSend, hasPlaced, hasFlips = false, false, false
-    for _, c in pairs(getConstants(fn)) do
-        if c == "tile" or c == "SetTile" then hasSend = true end
-        if c == "placedAt" then hasPlaced = true end
-        if c == "flips" then hasFlips = true end
-    end
-    return hasSend and hasPlaced and hasFlips
-end
-
-local function keyKind(first, second)
-    local key = second ~= nil and second or first
-    if type(key) ~= "string" then
-        key = member(key, "Name") or tostring(key)
-    end
-    local name = string.lower(tostring(key)):gsub("[%s_%-]", "")
-    if name == "keyleft" or name == "left" or name == "a" then return "left" end
-    if name == "keyright" or name == "right" or name == "d" then return "right" end
-    if name == "keyjump" or name == "jump" or name == "space" or name == "up" or name == "w" then return "jump" end
-    return nil
-end
-
-local function discoverRuntime()
-    if type(getgc) ~= "function" then
-        Session.RuntimeStatus = "getgc() tidak tersedia"
-        return false
-    end
-    local ok, objects = pcall(getgc, true)
-    if not ok or type(objects) ~= "table" then
-        Session.RuntimeStatus = "getgc(true) gagal"
-        return false
-    end
-
-    local stateFn, stateOwner, punchFn, setTileFn, inventory
-    local menu, menuKey, menuFn, menuSource
-    local bestInputScore = -1
-    local queue, seen = {}, {}
-
-    local function push(value, depth, source)
-        local kind = type(value)
-        if (kind ~= "table" and kind ~= "function") or seen[value] or #queue >= 2600 then return end
-        if value == _G or value == getgenv then return end
-        seen[value] = true
-        queue[#queue + 1] = { value = value, depth = depth or 0, source = source or "getgc" }
-    end
-
-    -- Match the same WorldMenu ModuleScript import used by the user's Growblox hub.
-    -- This is a stronger input-controller source than guessing from arbitrary GC tables.
-    local function seedWorldMenuModule()
-        local ok, descendants = pcall(function() return game:GetDescendants() end)
-        if not ok or type(descendants) ~= "table" then return end
-        for _, object in ipairs(descendants) do
-            if object:IsA("ModuleScript") and object.Name == "WorldMenu" then
-                local loaded, moduleValue = pcall(require, object)
-                if loaded and type(moduleValue) == "table" then
-                    Session.WorldMenuModule = moduleValue
-                    local inputTable, key, fn = inputMethod(moduleValue)
-                    if inputTable then
-                        menu, menuKey, menuFn, menuSource = inputTable, key, fn, "WorldMenu ModuleScript"
-                        bestInputScore = 120
-                    end
-                    push(moduleValue, 0, "WorldMenu ModuleScript")
-                    return
-                end
-            end
-        end
-    end
-    seedWorldMenuModule()
-    local function inspectTable(t, source)
-        if type(t) ~= "table" then return end
-        local state = rawget(t, "state") or member(t, "state")
-        if not stateFn and stateFunctionOK(state) then
-            stateFn, stateOwner = state, t
-        end
-
-        if not inventory then
-            local slots = member(t, "slots")
-            if type(slots) == "table" and type(member(t, "count")) == "function"
-                and type(member(t, "remove")) == "function" then
-                inventory = t
-            end
-        end
-
-        local hasOpenBackpack = type(member(t, "openBackpack")) == "function"
-        local hasUi = type(member(t, "ui")) == "table"
-        local inputTable, key, fn = inputMethod(t)
-        if inputTable then
-            local score = 10
-            if hasOpenBackpack then score = score + 35 end
-            if hasUi then score = score + 20 end
-            if stateFn and t == stateOwner then score = score + 10 end
-            if score > bestInputScore then
-                menu, menuKey, menuFn, menuSource = inputTable, key, fn, source
-                bestInputScore = score
-            end
-        end
-    end
-
-    for _, value in pairs(objects) do
-        if type(value) == "table" then
-            if not stateFn or not menuFn or not inventory then
-                local inspected, inspectErr = pcall(inspectTable, value, "getgc table")
-                if not inspected and not Session.RuntimeInspectError then
-                    Session.RuntimeInspectError = tostring(inspectErr)
-                end
-            end
-            push(value, 0, "getgc table")
-        elseif type(value) == "function" then
-            if not punchFn and isPunchFunction(value) then punchFn = value end
-            if not setTileFn and isSetTileFunction(value) then setTileFn = value end
-            for _, up in pairs(getUpvalues(value)) do
-                if type(up) == "table" or type(up) == "function" then push(up, 1, "function upvalue") end
-            end
-        end
-    end
-
-    local followKeys = { "input", "Input", "controls", "Controls", "keys", "Keys",
-        "menu", "Menu", "controller", "Controller", "worldMenu", "state", "State" }
-    local cursor = 1
-    while cursor <= #queue do
-        local entry = queue[cursor]
-        cursor = cursor + 1
-        local value = entry.value
-        if type(value) == "table" then
-            local inspected, inspectErr = pcall(inspectTable, value, entry.source)
-            if not inspected and not Session.RuntimeInspectError then
-                Session.RuntimeInspectError = tostring(inspectErr)
-            end
-            if entry.depth < 4 then
-                for _, key in ipairs(followKeys) do push(member(value, key), entry.depth + 1, entry.source .. "." .. key) end
-                local n = 0
-                for key, child in next, value do
-                    n = n + 1
-                    if n > 48 then break end
-                    if key ~= "fg" and key ~= "bg" and key ~= "slots" and key ~= "_G" and key ~= "_ENV" then
-                        push(child, entry.depth + 1, entry.source)
-                    end
-                end
-                local good, mt = pcall(getmetatable, value)
-                if good and type(mt) == "table" then push(rawget(mt, "__index"), entry.depth + 1, entry.source .. ".__index") end
-            end
-        elseif type(value) == "function" and entry.depth < 4 then
-            if not punchFn and isPunchFunction(value) then punchFn = value end
-            if not setTileFn and isSetTileFunction(value) then setTileFn = value end
-            for _, up in pairs(getUpvalues(value)) do push(up, entry.depth + 1, entry.source .. ".upvalue") end
-        end
-        if cursor % 160 == 0 then task.wait() end
-        if stateFn and punchFn and setTileFn and bestInputScore >= 60 then break end
-    end
-
-    Session.StateFn = stateFn
-    Session.StateOwner = stateOwner
-    Session.PunchFn = punchFn
-    Session.SetTileFn = setTileFn
-    Session.Inventory = inventory
-    Session.InputCandidate = (menu and menuFn) and { menu = menu, key = menuKey, fn = menuFn, source = menuSource } or nil
-    Session.RuntimeStatus = string.format("state:%s | punch:%s | input:%s | jar:%s | inv:%s",
-        stateFn and "OK" or "-", punchFn and "OK" or "-",
-        Session.InputCandidate and "OK" or "-", setTileFn and "OK" or "remote",
-        inventory and "OK" or "-")
-    return stateFn ~= nil and punchFn ~= nil
-end
-
-local function bindMovement()
-    if Session.InputBound then return true end
-    local candidate = Session.InputCandidate
-    if candidate then
-        local menu, key, original = candidate.menu, candidate.key, candidate.fn
-        local rawOriginal = rawget(menu, key)
-        local wrapper = function(...)
-            if Session.AutoMove then
-                local kind = keyKind(...)
-                if kind then
-                    Session.InputReads = (Session.InputReads or 0) + 1
-                    Session.InputLastRead = os.clock()
-                    return Session.MoveKeys and Session.MoveKeys[kind] == true
-                end
-            end
-            local fn = Session.InputOriginal or original
-            if type(fn) == "function" then return fn(...) end
-            return false
-        end
-        local replacement = wrapper
-        if type(newcclosure) == "function" then
-            local made, closure = pcall(newcclosure, wrapper)
-            if made and type(closure) == "function" then replacement = closure end
-        end
-
-        local wasReadonly
-        if type(isreadonly) == "function" then
-            local okRead, value = pcall(isreadonly, menu)
-            if okRead then wasReadonly = value end
-        end
-        if type(setreadonly) == "function" then pcall(setreadonly, menu, false) end
-        if type(make_writeable) == "function" then pcall(make_writeable, menu) end
-        local wrote = pcall(rawset, menu, key, replacement)
-        local installed = wrote and member(menu, key) == replacement
-        if installed then
-            Session.InputBound = true
-            Session.InputMenu, Session.InputKey = menu, key
-            Session.InputRawOriginal = rawOriginal
-            Session.InputOriginal = original
-            Session.MoveBackend = "Growblox WorldMenu.isDown"
-        elseif type(hookfunction) == "function" then
-            local hooked, old = pcall(hookfunction, original, replacement)
-            if hooked and type(old) == "function" then
-                Session.InputBound = true
-                Session.InputOriginal = old
-                Session.InputFunction = original
-                Session.InputHooked = true
-                Session.MoveBackend = "Growblox input hook"
-            end
-        end
-        if type(setreadonly) == "function" and wasReadonly ~= nil then pcall(setreadonly, menu, wasReadonly) end
-        if wasReadonly == nil and type(make_readonly) == "function" then pcall(make_readonly, menu) end
-        if Session.InputBound then return true end
-    end
-
-    local okVim, vim = pcall(function() return game:GetService("VirtualInputManager") end)
-    if okVim and vim then
-        Session.VirtualInput = vim
-        Session.MoveBackend = "VirtualInputManager"
-        return true
-    end
-    Session.MoveBackend = "Input Growblox tidak ditemukan"
-    return false
-end
-
-local function releaseMovement()
-    Session.AutoMove = false
-    Session.MoveKeys = { left = false, right = false, jump = false }
-    if Session.VirtualInput then
-        if Session.VIMKey then
-            local code = Session.VIMKey == "left" and Enum.KeyCode.Left or Enum.KeyCode.Right
-            pcall(function() Session.VirtualInput:SendKeyEvent(false, code, false, game) end)
-        end
-        pcall(function() Session.VirtualInput:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
-    end
-    Session.VIMKey = nil
-end
-
-local function setMovement(direction, jump)
-    Session.MoveKeys = Session.MoveKeys or { left = false, right = false, jump = false }
-    Session.AutoMove = true
-    Session.MoveKeys.left = direction < 0
-    Session.MoveKeys.right = direction > 0
-    Session.MoveKeys.jump = jump == true
-
-    if Session.VirtualInput and not Session.InputBound then
-        local key = direction < 0 and "left" or direction > 0 and "right" or nil
-        if Session.VIMKey ~= key then
-            if Session.VIMKey then
-                local oldCode = Session.VIMKey == "left" and Enum.KeyCode.Left or Enum.KeyCode.Right
-                pcall(function() Session.VirtualInput:SendKeyEvent(false, oldCode, false, game) end)
-            end
-            Session.VIMKey = key
-            if key then
-                local code = key == "left" and Enum.KeyCode.Left or Enum.KeyCode.Right
-                pcall(function() Session.VirtualInput:SendKeyEvent(true, code, false, game) end)
-            end
-        end
-        pcall(function() Session.VirtualInput:SendKeyEvent(jump == true, Enum.KeyCode.Space, false, game) end)
-    end
-end
-
-local function getPlayerWorldPosition()
-    if Session.StateFn then
-        local ok, state = pcall(Session.StateFn)
-        if ok and type(state) == "table" and type(state.x) == "number" and type(state.y) == "number" then
-            return state.x, state.y, state
-        end
-    end
-    local nativePX, nativePY = getNativePlayerTilePosition()
-    if nativePX and nativePY then
-        return nativePX, nativePY, { x = nativePX, y = nativePY, vx = 0, grounded = true }
-    end
-    local canvas = getGameCanvas()
-    if canvas.tiles and canvas.playerView and canvas.tileSize then
-        local center = canvas.playerView.AbsolutePosition + canvas.playerView.AbsoluteSize / 2
-        local relative = center - canvas.tiles.AbsolutePosition
-        return relative.X / canvas.tileSize, relative.Y / canvas.tileSize + 0.475,
-            { x = relative.X / canvas.tileSize, y = relative.Y / canvas.tileSize + 0.475, vx = 0, grounded = true }
-    end
-    return nil
-end
-
-local function getGhostWorldPosition(entry)
-    if not entry then return nil end
-    if type(entry.TileX) == "number" and type(entry.TileY) == "number" then
-        if entry.NativeNPC then return entry.TileX, entry.TileY end
-        return entry.TileX + 0.5, entry.TileY + 0.5
-    end
-    local root = entry.Root
-    if root and root:IsA("GuiObject") then
-        local canvas = getGameCanvas()
-        if canvas.tiles and canvas.tileSize then
-            local center = root.AbsolutePosition + root.AbsoluteSize / 2
-            local relative = center - canvas.tiles.AbsolutePosition
-            return relative.X / canvas.tileSize, relative.Y / canvas.tileSize
-        end
-    elseif root and root:IsA("BasePart") then
-        return root.Position.X, root.Position.Y
-    end
-    return nil
-end
-
-local function inventoryCount(itemId)
-    local inv = Session.Inventory
-    if not inv then return nil end
-    local countFn = member(inv, "count")
-    if type(countFn) ~= "function" then return nil end
-    local ok, count = pcall(countFn, inv, itemId)
-    if not ok then ok, count = pcall(countFn, itemId) end
-    return ok and tonumber(count) or nil
-end
-
-local function placeJarRightOfPlayer()
-    local px, py = getPlayerWorldPosition()
-    if not px or not py then return false, "State karakter belum terbaca" end
-    local world = getWorldDataTable()
-    local baseX, tileY = math.floor(px) + 1, math.floor(py - 0.475)
-    local count = inventoryCount(CONFIG.GhostJarId)
-    if count ~= nil and count < 1 then return false, "Ghost Jar tidak ada di inventory" end
-
-    local chosenX
-    for offset = 0, CONFIG.JarRightSearch - 1 do
-        local x = baseX + offset
-        local occupied = false
-        if world and type(world.fg) == "table" then
-            local row = world.fg[tileY]
-            local tile = row and row[x]
-            occupied = tile ~= nil and tile ~= 0
-        end
-        if not occupied then chosenX = x; break end
-    end
-    if not chosenX then return false, "Tile kanan karakter terhalang" end
-
-    local ok, result
-    if type(Session.SetTileFn) == "function" then
-        -- Kontrak native Growblox yang dipakai script farm: SetTile(layer,x,y,id,false,false).
-        ok, result = pcall(Session.SetTileFn, "fg", chosenX, tileY, CONFIG.GhostJarId, false, false)
-        if ok and result == false then return false, "SetTile game menolak pemasangan jar" end
-    else
-        local remote = findRemoteAnywhere("SetTile")
-        if not remote then return false, "SetTile native/remote tidak ditemukan" end
-        ok, result = pcall(function() remote:FireServer("fg", chosenX, tileY, CONFIG.GhostJarId, false) end)
-    end
-    if not ok then return false, tostring(result) end
-    Session.ActiveJarX, Session.ActiveJarY = chosenX, tileY
-    return true, string.format("Jar dipasang di kanan karakter (%d,%d)", chosenX, tileY)
-end
-
-local function stopGunHold()
-    -- "Hold" di Ghost Hunter Growblox adalah punch native berulang ke posisi ghost,
-    -- bukan mouse1press dan bukan Tool:Activate().
-    Session.GunHolding = false
-    Session.LastPunchAt = nil
-end
-
-local function startGunHold()
-    if type(Session.PunchFn) ~= "function" then
-        return false, "Fungsi Punch Growblox belum ditemukan (getgc/getconstants)"
-    end
-    Session.GunHolding = true
-    return true, "Punch native siap"
-end
-
-local function punchGhost(entry)
-    if not Session.GunHolding or type(Session.PunchFn) ~= "function" then
-        return false, "Punch native belum siap"
-    end
-    local gx, gy = getGhostWorldPosition(entry)
-    if type(gx) ~= "number" or type(gy) ~= "number" then
-        return false, "Koordinat ghost tidak terbaca"
-    end
-    local tx, ty = math.floor(gx), math.floor(gy)
-    local ok, result, reason = pcall(Session.PunchFn, tx, ty, true, nil)
-    if not ok then return false, "Punch error: " .. tostring(result) end
-    if result == false then return false, tostring(reason or "Punch ditolak game") end
-    Session.LastPunchTarget = string.format("%d,%d", tx, ty)
-    return true, "Punch → ghost " .. Session.LastPunchTarget
-end
-
-local function faceRightBriefly()
-    setMovement(1, false)
-    Session.FaceUntil = os.clock() + CONFIG.FacePulse
-end
-
--- ========================= GUI =========================
-local guiParent = safeGuiParent()
-local oldGui = guiParent:FindFirstChild("AutoGhostHunterUI")
-if oldGui then pcall(function() oldGui:Destroy() end) end
-
-Screen = Instance.new("ScreenGui")
-Screen.Name = "AutoGhostHunterUI"
-Screen.ResetOnSpawn = false
-Screen.IgnoreGuiInset = true
-Screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-Screen.DisplayOrder = 9999
-Screen.Parent = guiParent
-assert(Screen.Parent == guiParent, "ScreenGui gagal dipasang ke " .. tostring(select(2, safeGuiParent())))
-Session.Screen = Screen
-
-local Window = Instance.new("Frame")
-Window.Name = "Main"
-Window.Size = UDim2.fromOffset(310, 252)
-Window.Position = UDim2.new(0.5, -155, 0.35, 0)
-Window.BackgroundColor3 = COLORS.Background
-Window.BackgroundTransparency = 0.14
-Window.BorderSizePixel = 0
-Window.Active = true
-Window.Parent = Screen
-Instance.new("UICorner", Window).CornerRadius = UDim.new(0, 13)
-local windowStroke = Instance.new("UIStroke", Window)
-windowStroke.Color = COLORS.Yellow
-windowStroke.Thickness = 1.2
-windowStroke.Transparency = 0.25
-
-local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 48)
-Header.BackgroundColor3 = COLORS.Panel
-Header.BackgroundTransparency = 0.05
-Header.BorderSizePixel = 0
-Header.Parent = Window
-Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 13)
-
-local AccentLine = Instance.new("Frame")
-AccentLine.Size = UDim2.new(1, -24, 0, 2)
-AccentLine.Position = UDim2.fromOffset(12, 46)
-AccentLine.BackgroundColor3 = COLORS.Yellow
-AccentLine.BorderSizePixel = 0
-AccentLine.Parent = Header
-
-local Title = Instance.new("TextLabel")
-Title.BackgroundTransparency = 1
-Title.Position = UDim2.fromOffset(14, 7)
-Title.Size = UDim2.new(1, -60, 0, 20)
-Title.Font = Enum.Font.GothamBlack
-Title.Text = "GHOST HUNTER  /  AUTO PUNCH"
-Title.TextColor3 = COLORS.Yellow
-Title.TextSize = 15
-Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Parent = Header
-
-local SubTitle = Instance.new("TextLabel")
-SubTitle.BackgroundTransparency = 1
-SubTitle.Position = UDim2.fromOffset(15, 27)
-SubTitle.Size = UDim2.new(1, -60, 0, 14)
-SubTitle.Font = Enum.Font.Gotham
-SubTitle.Text = "GROWBLOX  /  AUTO CAPTURE"
-SubTitle.TextColor3 = COLORS.Muted
-SubTitle.TextSize = 9
-SubTitle.TextXAlignment = Enum.TextXAlignment.Left
-SubTitle.Parent = Header
-
-local Close = Instance.new("TextButton")
-Close.Size = UDim2.fromOffset(27, 27)
-Close.Position = UDim2.new(1, -37, 0, 10)
-Close.BackgroundColor3 = Color3.fromRGB(45, 43, 36)
-Close.BorderSizePixel = 0
-Close.Text = "×"
-Close.TextColor3 = COLORS.Yellow
-Close.TextSize = 20
-Close.Font = Enum.Font.GothamBold
-Close.Parent = Header
-Instance.new("UICorner", Close).CornerRadius = UDim.new(0, 8)
-
-local StatusLabel = Instance.new("TextLabel")
-StatusLabel.BackgroundTransparency = 1
-StatusLabel.Position = UDim2.fromOffset(16, 62)
-StatusLabel.Size = UDim2.new(1, -32, 0, 28)
-StatusLabel.Font = Enum.Font.GothamMedium
-StatusLabel.Text = "●  SIAP MENCARI GHOST"
-StatusLabel.TextColor3 = COLORS.Muted
-StatusLabel.TextSize = 11
-StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-StatusLabel.Parent = Window
-
-local Stats = Instance.new("TextLabel")
-Stats.BackgroundColor3 = COLORS.Panel
-Stats.BackgroundTransparency = 0.12
-Stats.BorderSizePixel = 0
-Stats.Position = UDim2.fromOffset(14, 97)
-Stats.Size = UDim2.new(1, -28, 0, 48)
-Stats.Font = Enum.Font.GothamMedium
-Stats.Text = "DETECTED   0\nCAPTURED   0"
-Stats.TextColor3 = COLORS.Text
-Stats.TextSize = 11
-Stats.TextXAlignment = Enum.TextXAlignment.Left
-Stats.TextYAlignment = Enum.TextYAlignment.Center
-Stats.Parent = Window
-Instance.new("UICorner", Stats).CornerRadius = UDim.new(0, 8)
-local statsPadding = Instance.new("UIPadding", Stats)
-statsPadding.PaddingLeft = UDim.new(0, 12)
-
-local ScanInfoLabel = Instance.new("TextLabel")
-ScanInfoLabel.BackgroundTransparency = 1
-ScanInfoLabel.Position = UDim2.fromOffset(16, 207)
-ScanInfoLabel.Size = UDim2.new(1, -32, 0, 25)
-ScanInfoLabel.Font = Enum.Font.Gotham
-ScanInfoLabel.Text = "SCAN: menunggu world canvas..."
-ScanInfoLabel.TextColor3 = COLORS.Muted
-ScanInfoLabel.TextSize = 9
-ScanInfoLabel.TextWrapped = true
-ScanInfoLabel.TextXAlignment = Enum.TextXAlignment.Left
-ScanInfoLabel.Parent = Window
-
-local Toggle = Instance.new("TextButton")
-Toggle.Position = UDim2.fromOffset(14, 157)
-Toggle.Size = UDim2.new(1, -28, 0, 38)
-Toggle.BackgroundColor3 = COLORS.Yellow
-Toggle.BorderSizePixel = 0
-Toggle.Font = Enum.Font.GothamBold
-Toggle.Text = "START HUNTING"
-Toggle.TextColor3 = Color3.fromRGB(20, 20, 20)
-Toggle.TextSize = 12
-Toggle.Parent = Window
-Instance.new("UICorner", Toggle).CornerRadius = UDim.new(0, 9)
-
-local Footer = Instance.new("TextLabel")
-Footer.BackgroundTransparency = 1
-Footer.Position = UDim2.fromOffset(14, 236)
-Footer.Size = UDim2.new(1, -28, 0, 12)
-Footer.Font = Enum.Font.Gotham
-Footer.Text = "AUTO WALK  •  NATIVE PUNCH  •  JAR RIGHT SIDE"
-Footer.TextColor3 = COLORS.Muted
-Footer.TextSize = 9
-Footer.TextXAlignment = Enum.TextXAlignment.Center
-Footer.Parent = Window
-
--- Drag support (mouse + touch)
-do
-    local dragging, dragInput, dragStart, startPosition
-    track(Header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPosition = Window.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
-        end
-    end))
-    track(Header.InputChanged:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragInput = input
-        end
-    end))
-    track(UserInputService.InputChanged:Connect(function(input)
-        if dragging and input == dragInput then
-            local delta = input.Position - dragStart
-            Window.Position = UDim2.new(
-                startPosition.X.Scale, startPosition.X.Offset + delta.X,
-                startPosition.Y.Scale, startPosition.Y.Offset + delta.Y
-            )
-        end
-    end))
-end
-
-local function setStatus(message, active)
-    Session.LastStatus = message
-    StatusLabel.Text = (active and "●  " or "○  ") .. string.upper(message)
-    StatusLabel.TextColor3 = active and COLORS.Yellow or COLORS.Muted
-end
-
-local function updateStats()
-    Stats.Text = string.format("DETECTED   %d\nCAPTURED   %d", Session.Detected, Session.Captured)
-    local i = Session.ScanInfo or {}
-    ScanInfoLabel.Text = string.format("NPC: %s | MOVE: %s | PUNCH: %s",
-        tostring(i.NPCAPI or "fallback scan"), tostring(Session.MoveBackend or "-"),
-        Session.PunchFn and "OK" or "WAIT" )
-end
-
-local function stopHunt()
-    Session.Running = false
-    releaseMovement()
-    stopGunHold()
-    Session.Phase = "idle"
-    Session.ActiveTarget = nil
-    Session.LastPathX, Session.LastPathY, Session.NextPathAt = nil, nil, nil
-    Session.ActiveJarX, Session.ActiveJarY = nil, nil
-    Toggle.Text = "START HUNTING"
-    Toggle.BackgroundColor3 = COLORS.Yellow
-    setStatus("Hunting dihentikan", false)
-end
-
-local function getFindPathFunction()
-    local fn = FindPath
-    if type(fn) ~= "function" then fn = findPath end
-    return type(fn) == "function" and fn or nil
-end
-
-local function issuePathToGhost(entry, now)
-    local fn = Session.FindPathFn
-    if type(fn) ~= "function" then return false, "FindPath tidak tersedia" end
-    local gx, gy = getGhostWorldPosition(entry)
-    if not gx or not gy then return false, "Koordinat NPC belum tersedia" end
-    local pathX = math.floor(gx - CONFIG.ApproachOffset)
-    local pathY = math.floor(gy + 1)
-    local changed = Session.LastPathX == nil
-        or math.abs(pathX - Session.LastPathX) >= 1
-        or math.abs(pathY - (Session.LastPathY or pathY)) >= 1
-    if changed or now >= (Session.NextPathAt or 0) then
-        -- FindPath reports whether a requested tile is blocked on Growlauncher-like APIs.
-        -- Try a few adjacent standing tiles because ghosts float and their exact tile may be empty/blocked.
-        local candidates = {
-            { pathX, pathY },
-            { pathX, pathY + 1 },
-            { pathX, pathY - 1 },
-            { math.floor(gx - 1), pathY + 1 },
-        }
-        local lastError, chosenX, chosenY, pathBlocked
-        for _, candidate in ipairs(candidates) do
-            local ok, result = pcall(fn, candidate[1], candidate[2])
-            if not ok then
-                lastError = result
-            elseif result ~= true then
-                chosenX, chosenY = candidate[1], candidate[2]
-                break
-            else
-                pathBlocked = true
-            end
-        end
-        if not chosenX then
-            if lastError and not pathBlocked then
-                Session.PathError = tostring(lastError)
-                Session.FindPathFn = nil
-                local bound, ready = pcall(bindMovement)
-                if bound and ready then Session.MoveBackend = "WorldMenu input fallback"
-                else Session.MoveBackend = "Path + input gagal" end
-                return false, "FindPath error: " .. tostring(lastError)
-            end
-            Session.NextPathAt = now + 0.45
-            return false, "FindPath: tile di sekitar ghost terhalang"
-        end
-        Session.LastPathX, Session.LastPathY = chosenX, chosenY
-        Session.NextPathAt = now + CONFIG.PathRefresh
-        Session.PathError = nil
-        Session.MoveBackend = "FindPath"
-        return true, "Path → " .. tostring(chosenX) .. "," .. tostring(chosenY)
-    end
-    return true, "Path aktif"
-end
-
-local function startHunt()
-    if not Session.RuntimeScanned then
-        Session.RuntimeInspectError = nil
-        for attempt = 1, 3 do
-            local ok, result = pcall(discoverRuntime)
-            if not ok then
-                Session.RuntimeStatus = "runtime error: " .. tostring(result)
-            elseif result == false and Session.RuntimeInspectError then
-                Session.RuntimeStatus = tostring(Session.RuntimeStatus or "runtime")
-                    .. " | inspect: " .. tostring(Session.RuntimeInspectError)
-            end
-            local pathAvailable = getFindPathFunction() ~= nil
-            local positionAvailable = Session.StateFn ~= nil or getNativePlayerTilePosition() ~= nil
-            if Session.PunchFn and positionAvailable and (Session.InputCandidate or pathAvailable) then break end
-            if attempt < 3 then task.wait(0.45) end
-        end
-        Session.RuntimeScanned = true
-    end
-    Session.FindPathFn = getFindPathFunction()
-    local movementReady = false
-    if Session.FindPathFn then
-        Session.MoveBackend = "FindPath"
-        movementReady = true
-    else
-        local movementOk, result = pcall(bindMovement)
-        if movementOk then
-            movementReady = result == true
+if Env.__AGHDiag and Env.__AGHDiag.RefreshButton then
+    Env.__AGHDiag.RefreshButton.MouseButton1Click:Connect(refresh)
+    Env.__AGHDiag.CopyButton.MouseButton1Click:Connect(function()
+        if type(setclipboard) == "function" then
+            local ok = pcall(setclipboard, latestReport)
+            if statusLabel then statusLabel.Text = ok and "Report berhasil disalin." or "Gagal copy; cek console." end
         else
-            Session.RuntimeStatus = tostring(Session.RuntimeStatus or "runtime")
-                .. " | movement error: " .. tostring(result)
+            if statusLabel then statusLabel.Text = "setclipboard tidak tersedia; report ada di console." end
+            warn("[AGH DIAG REPORT]\n" .. latestReport)
         end
-    end
-    Session.Running = true
-    Session.Phase = "select"
-    Session.ActiveTarget = nil
-    Session.ActiveEntry = nil
-    Session.LastPathX, Session.LastPathY, Session.NextPathAt = nil, nil, nil
-    Session.ActiveJarX, Session.ActiveJarY = nil, nil
-    Session.TargetTileX, Session.TargetTileY = nil, nil
-    Session.MissingScans = 0
-    Toggle.Text = "STOP HUNTING"
-    Toggle.BackgroundColor3 = COLORS.Red
-    local detail = Session.RuntimeStatus or "runtime belum dipindai"
-    if not movementReady then detail = detail .. " | input belum terhubung" end
-    if not Session.PunchFn then detail = detail .. " | punch belum ditemukan" end
-    setStatus("Hunting aktif... | " .. detail, true)
+    end)
+    Env.__AGHDiag.CloseButton.MouseButton1Click:Connect(function()
+        if gui then pcall(function() gui:Destroy() end) end
+        Env.__AGHDiag = nil
+    end)
 end
-track(Toggle.MouseButton1Click:Connect(function()
-    if Session.Running then stopHunt() else startHunt() end
-end))
 
-local function unload()
-    if Session.Unloaded then return end
-    Session.Unloaded = true
-    Session.Running = false
-    releaseMovement()
-    stopGunHold()
-    if Session.InputBound and Session.InputMenu and Session.InputKey then
-        if Session.InputHooked then
-            local restored = false
-            if type(restorefunction) == "function" then
-                restored = pcall(restorefunction, Session.InputFunction)
-            end
-            if not restored and type(hookfunction) == "function" and Session.InputOriginal then
-                pcall(hookfunction, Session.InputFunction, Session.InputOriginal)
-            end
-        elseif Session.InputMenu then
-            local wasReadonly
-            if type(isreadonly) == "function" then
-                local okRead, value = pcall(isreadonly, Session.InputMenu)
-                if okRead then wasReadonly = value end
-            end
-            if type(setreadonly) == "function" then pcall(setreadonly, Session.InputMenu, false) end
-            if type(make_writeable) == "function" then pcall(make_writeable, Session.InputMenu) end
-            pcall(function()
-                if Session.InputRawOriginal == nil then
-                    rawset(Session.InputMenu, Session.InputKey, nil)
-                else
-                    rawset(Session.InputMenu, Session.InputKey, Session.InputRawOriginal)
-                end
-            end)
-            if type(setreadonly) == "function" and wasReadonly ~= nil then pcall(setreadonly, Session.InputMenu, wasReadonly) end
-        end
-    end
-    for _, connection in ipairs(Session.Connections) do
-        pcall(function() connection:Disconnect() end)
-    end
-    for object in pairs(Session.Highlights) do clearHighlight(object) end
-    pcall(function() Screen:Destroy() end)
-    if Env.__AutoGhostHunter == Session then Env.__AutoGhostHunter = nil end
-end
-Session.Unload = unload
-
-track(Close.MouseButton1Click:Connect(unload))
-
--- ========================= WORLD SCAN + HUNT LOOP =========================
--- Scanner berjalan sejak script dieksekusi. Start Hunting hanya mengaktifkan
--- auto-walk, pemasangan jar, dan native punch.
-task.spawn(function()
-    local scanClock = -CONFIG.ScanInterval
-    local moveClock = 0
-    local runtimeRetryAt = 0
-    while not Session.Unloaded do
-        local now = os.clock()
-
-        if Session.Running and now >= runtimeRetryAt
-            and ((not Session.FindPathFn and not Session.InputBound) or not Session.StateFn or not Session.PunchFn) then
-            runtimeRetryAt = now + 4
-            if not Session.StateFn or not Session.PunchFn or not Session.InputCandidate then
-                local ok, result = pcall(discoverRuntime)
-                if not ok then
-                    Session.RuntimeStatus = "runtime error: " .. tostring(result)
-                end
-            end
-            if not Session.FindPathFn and not Session.InputBound then pcall(bindMovement) end
-        end
-
-        if Session.Running and not Session.FindPathFn and now - moveClock >= CONFIG.MoveRefresh then
-            moveClock = now
-            if Session.Phase == "face" then
-                if now < (Session.FaceUntil or 0) then
-                    setMovement(1, false)
-                else
-                    releaseMovement()
-                    Session.Phase = "place"
-                end
-            elseif Session.Phase == "approach" and Session.TargetTileX then
-                local px, py, state = getPlayerWorldPosition()
-                if px and py then
-                    local dx = (Session.TargetTileX - CONFIG.ApproachOffset) - px
-                    local dir = math.abs(dx) > CONFIG.ApproachTolerance and (dx > 0 and 1 or -1) or 0
-                    local targetAbove = Session.TargetTileY and Session.TargetTileY < (py - 1.1)
-                    local jump = targetAbove and state and state.grounded == true
-                        and (now - (Session.LastJumpAt or 0) > 0.72)
-                    if jump then Session.LastJumpAt = now end
-                    setMovement(dir, jump)
-                    if dir == 0 then
-                        releaseMovement()
-                        Session.Phase = "face"
-                        faceRightBriefly()
-                    end
-                else
-                    releaseMovement()
-                    setStatus("Posisi karakter belum terbaca; cek State game", true)
-                end
-            end
-        end
-
-        if now - scanClock >= CONFIG.ScanInterval then
-            scanClock = now
-            local scanOk, scanErr = pcall(function()
-                local ghosts = collectGhosts()
-                local confirmedGhosts, current = {}, {}
-                for _, entry in ipairs(ghosts) do
-                    current[entry.Object] = entry
-                    addHighlight(entry.Object, entry.Root, entry)
-                    if entry.Confirmed then table.insert(confirmedGhosts, entry) end
-                end
-                Session.Detected = #confirmedGhosts
-                updateDataMarkers()
-                updateStats()
-                for object in pairs(Session.Highlights) do
-                    if not current[object] then clearHighlight(object) end
-                end
-
-                if Session.Running then
-                    -- Target yang menghilang setelah ditembak dan diarahkan ke jar dianggap tertangkap.
-                    if Session.ActiveTarget and not current[Session.ActiveTarget] then
-                        Session.MissingScans = (Session.MissingScans or 0) + 1
-                        if Session.MissingScans >= CONFIG.MissingConfirmScans then
-                            local wasHeld = Session.Phase == "hold" and Session.GunHolding and Session.JarPlaced
-                            if wasHeld then
-                                Session.Captured = Session.Captured + 1
-                                updateStats()
-                                setStatus("Ghost tertangkap! Mencari target berikutnya", true)
-                            else
-                                setStatus("Target hilang dari world - memilih ghost lain", true)
-                            end
-                            stopGunHold()
-                            releaseMovement()
-                            Session.ActiveTarget = nil
-                            Session.ActiveEntry = nil
-                            Session.ActiveJarX, Session.ActiveJarY = nil, nil
-                            Session.TargetTileX, Session.TargetTileY = nil, nil
-                            Session.LastPathX, Session.LastPathY, Session.NextPathAt = nil, nil, nil
-                            Session.Phase = "select"
-                            Session.MissingScans = 0
-                        end
-                    elseif Session.ActiveTarget then
-                        Session.MissingScans = 0
-                        if current[Session.ActiveTarget] then Session.ActiveEntry = current[Session.ActiveTarget] end
-                    end
-
-                    if not Session.ActiveTarget then
-                        local nearest = getNearestGhost(confirmedGhosts)
-                        if nearest then
-                            Session.ActiveTarget = nearest.Object
-                            Session.ActiveEntry = nearest
-                            Session.Phase = "approach"
-                            Session.JarPlaced = false
-                            Session.MissingScans = 0
-                        else
-                            releaseMovement()
-                            stopGunHold()
-                            Session.Phase = "select"
-                            setStatus("Belum ada ghost terdeteksi", true)
-                        end
-                    end
-
-                    local target = Session.ActiveEntry
-                    if Session.ActiveTarget and target then
-                        local gx, gy = getGhostWorldPosition(target)
-                        local px, py, state = getPlayerWorldPosition()
-                        if not gx or not gy then
-                            releaseMovement()
-                            setStatus("Ghost terdeteksi, koordinat target belum tersedia", true)
-                        elseif not px or not py then
-                            releaseMovement()
-                            setStatus("Posisi karakter belum terbaca dari Growblox", true)
-                        else
-                            Session.TargetTileX, Session.TargetTileY = gx, gy
-                            if Session.Phase == "approach" then
-                                local stagingX = gx - CONFIG.ApproachOffset
-                                local dx = stagingX - px
-                                local worldDistance = math.sqrt((gx - px) * (gx - px) + (gy - py) * (gy - py))
-                                local reached = worldDistance <= CONFIG.PathFinishDistance
-
-                                if Session.FindPathFn then
-                                    local pathOk, pathMessage = issuePathToGhost(target, now)
-                                    if reached then
-                                        releaseMovement()
-                                        Session.LastPathX, Session.LastPathY, Session.NextPathAt = nil, nil, nil
-                                        Session.Phase = "face"
-                                        faceRightBriefly()
-                                        setStatus("Dekat ghost - siapkan jar dan punch", true)
-                                    elseif not pathOk then
-                                        setStatus(pathMessage, true)
-                                    else
-                                        setStatus(string.format("FindPath mengejar ghost | %.1f tile", worldDistance), true)
-                                    end
-                                else
-                                    local dir = math.abs(dx) > CONFIG.ApproachTolerance and (dx > 0 and 1 or -1) or 0
-                                    local vx = state and tonumber(state.vx) or 0
-                                    local decel = state and state.grounded and 48 or 17
-                                    if dir ~= 0 and vx * dir > 0
-                                        and (vx * vx) / (2 * decel) >= math.abs(dx) - CONFIG.ApproachTolerance * 0.5 then
-                                        dir = 0
-                                    end
-                                    local moved = Session.LastMoveX and math.abs(px - Session.LastMoveX) or math.huge
-                                    if moved > 0.06 then
-                                        Session.MoveProgressAt = now
-                                    elseif not Session.MoveProgressAt then
-                                        Session.MoveProgressAt = now
-                                    end
-                                    Session.LastMoveX = px
-                                    local targetAbove = gy < (py - 0.85)
-                                    local stalled = dir ~= 0 and (now - (Session.MoveProgressAt or now)) >= CONFIG.StallJumpAfter
-                                    local jump = state and state.grounded == true
-                                        and (targetAbove or stalled)
-                                        and (now - (Session.LastJumpAt or 0) > 0.78)
-                                    if jump then Session.LastJumpAt = now; Session.MoveProgressAt = now end
-                                    setMovement(dir, jump)
-                                    if reached or dir == 0 then
-                                        releaseMovement()
-                                        Session.Phase = "face"
-                                        faceRightBriefly()
-                                        setStatus("Posisi siap - menghadap kanan / ghost", true)
-                                    else
-                                        setStatus(string.format("Berjalan ke ghost | dx %.1f tile | %s", dx, Session.MoveBackend or ""), true)
-                                    end
-                                end
-                            elseif Session.Phase == "face" then
-                                if now >= (Session.FaceUntil or 0) then
-                                    releaseMovement()
-                                    Session.Phase = "place"
-                                end
-                                setStatus("Menyiapkan arah tembakan ke ghost", true)
-                            elseif Session.Phase == "place" then
-                                local placed, reason = placeJarRightOfPlayer()
-                                if placed then
-                                    Session.JarPlaced = true
-                                    Session.Phase = "hold"
-                                    local held, holdReason = startGunHold()
-                                    if held then
-                                        setStatus("HOLD GHOST → arah Ghost Jar kanan", true)
-                                    else
-                                        setStatus("Jar terpasang; mencoba hold lagi: " .. tostring(holdReason), true)
-                                    end
-                                else
-                                    setStatus(tostring(reason), true)
-                                end
-                            elseif Session.Phase == "hold" then
-                                releaseMovement()
-                                if not Session.GunHolding then
-                                    local held, reason = startGunHold()
-                                    if not held then setStatus(reason, true) end
-                                elseif now - (Session.LastPunchAt or 0) >= CONFIG.PunchInterval then
-                                    Session.LastPunchAt = now
-                                    local punched, reason = punchGhost(target)
-                                    if punched then
-                                        setStatus("HOLD GHOST → JAR KANAN | " .. reason, true)
-                                    else
-                                        setStatus(reason, true)
-                                    end
-                                end
-                            end
-                        end
-                    end
-                else
-                    -- Idle scan: never move, place a jar, or punch before button click.
-                    releaseMovement()
-                    stopGunHold()
-                    Session.ActiveTarget = nil
-                    Session.ActiveEntry = nil
-                    Session.Phase = "idle"
-                    if Session.Detected > 0 then
-                        setStatus(string.format("Scan aktif | %d NPC/Ghost terdeteksi", Session.Detected), false)
-                    else
-                        local npcApi = (Session.ScanInfo and Session.ScanInfo.NPCAPI) or "NPC API belum tersedia"
-                        setStatus("Scan aktif | " .. tostring(npcApi), false)
-                    end
-                end
-
-                local runtime = Session.RuntimeStatus or "Runtime belum dipindai (idle scan)"
-                if Session.MoveBackend then runtime = runtime .. " | gerak:" .. Session.MoveBackend end
-                Session.ScanInfo = Session.ScanInfo or {}
-                Session.ScanInfo.Runtime = runtime
-                updateStats()
-            end)
-            if not scanOk then
-                releaseMovement()
-                stopGunHold()
-                setStatus("Scan error: " .. tostring(scanErr), Session.Running)
-                warn("[Auto Ghost Hunter] scan error: " .. tostring(scanErr))
-            end
-        end
-        task.wait(0.04)
-    end
-end)
-
-setStatus("Auto scan aktif - START HUNTING untuk mengejar ghost", false)
-updateStats()
-
-end, function(err)
-    if debug and type(debug.traceback) == "function" then
-        return debug.traceback(tostring(err), 2)
-    end
-    return tostring(err)
-end)
-
-if startupOk then
-    if bootGui then pcall(function() bootGui:Destroy() end) end
-else
-    bootStatus("STARTUP ERROR:\n" .. tostring(startupError))
-    warn("[Auto Ghost Hunter] startup traceback: " .. tostring(startupError))
-end
+refresh()
