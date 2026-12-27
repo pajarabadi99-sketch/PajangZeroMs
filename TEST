@@ -10,9 +10,10 @@
     Hunting:
       - Requires one-time key binding from the in-game panel (Left, Right, Punch; Jump optional).
       - Keeps the already-equipped Ghost Jar equipped; does not Tool:Activate() or fire a gun.
-      - Faces and moves toward the nearest visible ghost, holds Punch, and chooses another when
-        the current renderer slot disappears.
-      - Basic horizontal/jump steering only. No unsupported FindHPath/goTo calls.
+      - Faces the nearest visible ghost and fires short Punch pulses only inside the 5x5 area.
+      - Adaptive jump feedback: unsuccessful ascent triggers a horizontal sidestep and cooldown.
+      - Reacquires renderer/player state during world transitions without restarting the script.
+      - No unsupported FindHPath/goTo calls.
 
     Notes:
       - Ghost kind -> display-name mapping was not exposed by the runtime report, so kind is shown
@@ -163,8 +164,17 @@ end
 -- and its pooled renderer table, so discovery is repeated while the UI is alive.
 local apiRoot, gameWorld, ghostManager, ghostSlots
 local stateTables = {}
+local runtimeDiscoveryAt = 0
+local slotScanAt = 0
+local runtimeRefs = { set = nil, atTile = nil, wrenchTile = nil }
 
-local function locateRuntime()
+local function locateRuntime(force)
+    local now = os.clock()
+    if not force and apiRoot and gameWorld and ghostManager
+        and type(ghostManager.set) == "function" and now - runtimeDiscoveryAt < 3.0 then
+        return true
+    end
+    runtimeDiscoveryAt = now
     local getgcFn = getgc
     if type(getgcFn) ~= "function" then return false end
     local ok, objects = pcall(getgcFn, true)
@@ -206,14 +216,31 @@ local function findGhostSlots()
 end
 
 local function refreshRuntime()
-    local oldWorld, oldManager = gameWorld, ghostManager
-    locateRuntime()
-    if gameWorld ~= oldWorld or ghostManager ~= oldManager then
-        ghostSlots = nil
-        stateTables = {}
-    end
-    if not ghostSlots then ghostSlots = findGhostSlots() end
+    locateRuntime(false)
 
+    local currentSet = ghostManager and ghostManager.set or nil
+    local currentAtTile = gameWorld and gameWorld.atTile or nil
+    local currentWrench = gameWorld and gameWorld.wrenchTile or nil
+    local refsChanged = currentSet ~= runtimeRefs.set
+        or currentAtTile ~= runtimeRefs.atTile
+        or currentWrench ~= runtimeRefs.wrenchTile
+
+    if refsChanged then
+        ghostSlots = nil
+        runtimeRefs.set = currentSet
+        runtimeRefs.atTile = currentAtTile
+        runtimeRefs.wrenchTile = currentWrench
+    end
+
+    -- Re-read the renderer closure periodically; Growblox may rebuild its pooled
+    -- records during a world transition even when the outer world table is reused.
+    if not ghostSlots or os.clock() - slotScanAt >= 0.75 then
+        ghostSlots = findGhostSlots()
+        slotScanAt = os.clock()
+    end
+
+    -- Do not retain stale px/py tables from the previous world.
+    stateTables = {}
     if gameWorld then
         for _, candidate in pairs({ gameWorld.atTile, gameWorld.wrenchTile }) do
             if type(candidate) == "function" then
@@ -622,48 +649,210 @@ local function chooseTarget(ghosts, px, py)
     return best
 end
 
+-- Adaptive movement state. A jump is evaluated by actual vertical progress; if the
+-- player does not rise, the script briefly sidesteps and delays the next attempt.
+local jumpState = {
+    pending = false,
+    baselineY = nil,
+    checkAt = 0,
+    nextAt = 0,
+    blockedUntil = 0,
+    detourUntil = 0,
+    detourDirection = 1,
+    failedAttempts = 0,
+}
+local shotState = { targetIndex = nil, nextShotAt = 0, nextFaceAt = 0 }
+local sideAlignState = {
+    targetIndex = nil,
+    active = false,
+    aligned = false,
+    direction = nil,
+    startedAt = 0,
+    startX = nil,
+    attempts = 0,
+}
+
+local function tapAction(action, holdSeconds)
+    if not actionAvailable(action) then return false end
+    setHeld(action, true)
+    task.delay(holdSeconds or 0.12, function()
+        if alive then setHeld(action, false) end
+    end)
+    return true
+end
+
+local function resetTargetActions(targetIndex)
+    if shotState.targetIndex ~= targetIndex then
+        setHeld("Punch", false)
+        shotState.targetIndex = targetIndex
+        shotState.nextShotAt = 0
+        shotState.nextFaceAt = 0
+        sideAlignState.targetIndex = targetIndex
+        sideAlignState.active = false
+        sideAlignState.aligned = false
+        sideAlignState.direction = nil
+        sideAlignState.startedAt = 0
+        sideAlignState.startX = nil
+        sideAlignState.attempts = 0
+    end
+end
+
 local function huntStep()
     if not hunting then return end
+
     local ghosts = getActiveGhosts()
     if #ghosts == 0 then
         releaseAll()
         activeTarget = nil
-        stateLabel.Text = "Hunting aktif • menunggu Ghost muncul"
+        shotState.targetIndex = nil
+        stateLabel.Text = ghostSlots
+            and "Hunting aktif • menunggu Ghost muncul"
+            or "World berganti / renderer dimuat • hunting menunggu"
         return
     end
 
     local px, py = playerPosition()
     if not px or not py then
-        stopHunting("Posisi player tidak terbaca • hunting dihentikan")
+        -- World transition/loading is temporary. Keep hunting enabled and reacquire
+        -- the current player state instead of forcing the user to execute again.
+        releaseAll()
+        activeTarget = nil
+        stateLabel.Text = "World sedang dimuat • menunggu posisi player"
         return
     end
 
     local target = chooseTarget(ghosts, px, py)
-    if not target then return end
+    if not target then
+        releaseAll()
+        return
+    end
+
+    if activeTarget ~= target.index then
+        jumpState.pending = false
+        jumpState.failedAttempts = 0
+        jumpState.blockedUntil = 0
+        jumpState.detourUntil = 0
+    end
     activeTarget = target.index
+    resetTargetActions(target.index)
 
+    local now = os.clock()
     local dx, dy = target.x - px, target.y - py
-    local punchInRange = math.abs(dx) <= 2.5 and math.abs(dy) <= 2.5
+    local nearX = math.abs(dx) <= 2.5
+    local nearY = math.abs(dy) <= 2.5
+    local punchInRange = nearX and nearY
 
-    -- Move first. Punch stays released until the ghost enters the centered 5x5-tile box.
-    setHeld("Left", dx < -2.2)
-    setHeld("Right", dx > 2.2)
-    setHeld("Punch", punchInRange)
-
-    -- Simple jump pulses when the target is above the player; no unverified path API is called.
-    if actionAvailable("Jump") and dy < -2.5 and os.clock() - lastJumpAt > 0.85 then
-        setHeld("Jump", true)
-        lastJumpAt = os.clock()
-        task.delay(0.16, function()
-            if alive then setHeld("Jump", false) end
-        end)
+    -- Check if the previous jump actually moved the player upward.
+    if jumpState.pending and now >= jumpState.checkAt then
+        local rose = jumpState.baselineY and (py < jumpState.baselineY - 0.45)
+        jumpState.pending = false
+        if rose then
+            jumpState.failedAttempts = 0
+            jumpState.nextAt = now + 0.55
+        else
+            jumpState.failedAttempts = jumpState.failedAttempts + 1
+            jumpState.blockedUntil = now + math.min(1.2 + jumpState.failedAttempts * 0.35, 2.4)
+            -- First sidestep toward the target's horizontal side; alternate if repeated.
+            local toward = dx >= 0 and 1 or -1
+            jumpState.detourDirection = (jumpState.failedAttempts % 2 == 1) and toward or -toward
+            jumpState.detourUntil = now + 0.65
+            jumpState.nextAt = jumpState.blockedUntil
+        end
     end
 
-    if punchInRange then
-        stateLabel.Text = string.format("Ghost masuk area 5x5 • PUNCH AKTIF • kind %s", tostring(target.kind))
-    else
-        stateLabel.Text = string.format("Mendekati ghost • Punch OFF • kind %s", tostring(target.kind))
+    -- If a jump made no vertical progress, step sideways to get out from under the
+    -- obstruction. This is a runtime feedback heuristic, not a guessed tile API.
+    if now < jumpState.detourUntil then
+        setHeld("Punch", false)
+        setHeld("Jump", false)
+        setHeld("Left", jumpState.detourDirection < 0)
+        setHeld("Right", jumpState.detourDirection > 0)
+        stateLabel.Text = "Ada halangan di atas • mencari ruang ke samping"
+        return
     end
+
+    -- Outside the 5x5 attack area, approach first and never fire while travelling.
+    if not punchInRange then
+        setHeld("Punch", false)
+        setHeld("Left", dx < -2.2)
+        setHeld("Right", dx > 2.2)
+
+        -- Jump only after horizontal alignment. A failed jump triggers a side-step
+        -- instead of an endless jump loop.
+        local shouldJump = actionAvailable("Jump") and dy < -2.5 and math.abs(dx) <= 2.2
+        if shouldJump and not jumpState.pending and now >= jumpState.nextAt and now >= jumpState.blockedUntil then
+            jumpState.pending = true
+            jumpState.baselineY = py
+            jumpState.checkAt = now + 0.62
+            jumpState.nextAt = now + 0.62
+            tapAction("Jump", 0.14)
+        end
+        stateLabel.Text = "Mendekati ghost • Punch OFF • kind " .. tostring(target.kind)
+        return
+    end
+
+    -- In range: if the ghost is almost directly above/below the player, shift sideways
+    -- until it sits beside the player. This gives the shot a lateral line instead of
+    -- repeatedly firing straight upward into the player/overhead block column.
+    if not sideAlignState.aligned and math.abs(dx) < 1.15 and math.abs(dy) > 0.75 then
+        if not sideAlignState.active then
+            sideAlignState.active = true
+            sideAlignState.direction = (dx >= 0) and -1 or 1
+            sideAlignState.startedAt = now
+            sideAlignState.startX = px
+        end
+
+        -- If the chosen side is blocked, try the opposite side once.
+        if now - sideAlignState.startedAt > 0.55 and sideAlignState.startX
+            and math.abs(px - sideAlignState.startX) < 0.18 then
+            sideAlignState.attempts = sideAlignState.attempts + 1
+            if sideAlignState.attempts >= 2 then
+                -- Both lateral directions appear blocked; do not loop forever.
+                sideAlignState.active = false
+                sideAlignState.aligned = true
+            else
+                sideAlignState.direction = -sideAlignState.direction
+                sideAlignState.startedAt = now
+                sideAlignState.startX = px
+            end
+        end
+
+        local onSide = (sideAlignState.direction < 0 and dx >= 1.35)
+            or (sideAlignState.direction > 0 and dx <= -1.35)
+        if sideAlignState.active and not onSide then
+            setHeld("Punch", false)
+            setHeld("Jump", false)
+            setHeld("Left", sideAlignState.direction < 0)
+            setHeld("Right", sideAlignState.direction > 0)
+            stateLabel.Text = "Mengatur posisi • membawa Ghost ke samping player"
+            return
+        end
+
+        sideAlignState.active = false
+        sideAlignState.aligned = true
+        setHeld("Left", false)
+        setHeld("Right", false)
+    end
+
+    -- In range: stop walking, face the ghost, and tap Punch in short firing bursts.
+    -- A held key can behave like continuous melee on some builds, so release between shots.
+    setHeld("Left", false)
+    setHeld("Right", false)
+    setHeld("Jump", false)
+
+    if now >= shotState.nextFaceAt then
+        if math.abs(dx) > 0.25 then
+            tapAction(dx < 0 and "Left" or "Right", 0.08)
+        end
+        shotState.nextFaceAt = now + 0.42
+    end
+
+    if now >= shotState.nextShotAt then
+        tapAction("Punch", 0.16)
+        shotState.nextShotAt = now + 0.38
+    end
+
+    stateLabel.Text = string.format("Ghost di samping player • tembak terarah • kind %s", tostring(target.kind))
 end
 
 startButton.MouseButton1Click:Connect(function()
@@ -721,7 +910,7 @@ end)
 task.spawn(function()
     local lastRuntimeRefresh = 0
     while alive do
-        if os.clock() - lastRuntimeRefresh >= 1.0 then
+        if os.clock() - lastRuntimeRefresh >= 0.75 then
             lastRuntimeRefresh = os.clock()
             refreshRuntime()
             refreshMobileControls()
@@ -769,7 +958,7 @@ task.spawn(function()
             end
         elseif #ghosts == 0 and not hunting and not bindMode then
             stateLabel.Text = mobileOnly and "Mode HP • scanner aktif • menunggu ghost"
-                or (ghostSlots and "Scanner aktif • menunggu ghost" or "Scanner aktif • menunggu renderer world")
+                or (ghostSlots and "Scanner aktif • menunggu ghost" or "World sedang dimuat • scanner mencari ulang")
         end
 
         task.wait(0.12)
