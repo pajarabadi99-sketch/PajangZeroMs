@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX
+    AUTO GHOST HUNTER - GROWBLOX V4 AIMED SHOT
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -10,8 +10,9 @@
     Hunting:
       - Requires one-time key binding from the in-game panel (Left, Right, Punch; Jump optional).
       - Keeps the already-equipped Ghost Jar equipped; does not Tool:Activate() or fire a gun.
-      - Faces the nearest visible ghost and fires short Punch pulses only inside the 5x5 area.
-      - Adaptive jump feedback: unsuccessful ascent triggers a horizontal sidestep and cooldown.
+      - Approaches the nearest visible ghost; once inside the 5x5 area, aims at its renderer
+        position and fires short Punch pulses without moving the player sideways.
+      - Adaptive jump feedback: unsuccessful ascent pauses jumping and seeks a clear horizontal route.
       - Reacquires renderer/player state during world transitions without restarting the script.
       - No unsupported FindHPath/goTo calls.
 
@@ -514,6 +515,43 @@ local function getActiveGhosts()
     return list
 end
 
+-- Aim the game's pointer-based shot at the Ghost's rendered screen position.
+-- This moves only the aim pointer; it never moves the player character.
+local function aimAtGhost(ghost)
+    local frame = ghost and ghost.record and ghost.record.frame
+    if not isGuiObject(frame) then return false end
+
+    local ok, x, y = pcall(function()
+        local position, size = frame.AbsolutePosition, frame.AbsoluteSize
+        return position.X + size.X * 0.5, position.Y + size.Y * 0.5
+    end)
+    if not ok or type(x) ~= "number" or type(y) ~= "number" then return false end
+
+    if VirtualInputManager then
+        local moved = pcall(function()
+            VirtualInputManager:SendMouseMoveEvent(x, y, game)
+        end)
+        if moved then return true end
+    end
+
+    if type(mousemoveabs) == "function" then
+        local moved = pcall(mousemoveabs, x, y)
+        if moved then return true end
+    end
+
+    if type(mousemoverel) == "function" then
+        local gotPosition, current = pcall(function()
+            return UserInputService:GetMouseLocation()
+        end)
+        if gotPosition and current then
+            local moved = pcall(mousemoverel, x - current.X, y - current.Y)
+            if moved then return true end
+        end
+    end
+
+    return false
+end
+
 local function sendKey(key, down)
     if not key then return false end
     local ok = false
@@ -661,16 +699,7 @@ local jumpState = {
     detourDirection = 1,
     failedAttempts = 0,
 }
-local shotState = { targetIndex = nil, nextShotAt = 0, nextFaceAt = 0 }
-local sideAlignState = {
-    targetIndex = nil,
-    active = false,
-    aligned = false,
-    direction = nil,
-    startedAt = 0,
-    startX = nil,
-    attempts = 0,
-}
+local shotState = { targetIndex = nil, nextShotAt = 0 }
 
 local function tapAction(action, holdSeconds)
     if not actionAvailable(action) then return false end
@@ -686,14 +715,6 @@ local function resetTargetActions(targetIndex)
         setHeld("Punch", false)
         shotState.targetIndex = targetIndex
         shotState.nextShotAt = 0
-        shotState.nextFaceAt = 0
-        sideAlignState.targetIndex = targetIndex
-        sideAlignState.active = false
-        sideAlignState.aligned = false
-        sideAlignState.direction = nil
-        sideAlignState.startedAt = 0
-        sideAlignState.startX = nil
-        sideAlignState.attempts = 0
     end
 end
 
@@ -791,68 +812,24 @@ local function huntStep()
         return
     end
 
-    -- In range: if the ghost is almost directly above/below the player, shift sideways
-    -- until it sits beside the player. This gives the shot a lateral line instead of
-    -- repeatedly firing straight upward into the player/overhead block column.
-    if not sideAlignState.aligned and math.abs(dx) < 1.15 and math.abs(dy) > 0.75 then
-        if not sideAlignState.active then
-            sideAlignState.active = true
-            sideAlignState.direction = (dx >= 0) and -1 or 1
-            sideAlignState.startedAt = now
-            sideAlignState.startX = px
-        end
-
-        -- If the chosen side is blocked, try the opposite side once.
-        if now - sideAlignState.startedAt > 0.55 and sideAlignState.startX
-            and math.abs(px - sideAlignState.startX) < 0.18 then
-            sideAlignState.attempts = sideAlignState.attempts + 1
-            if sideAlignState.attempts >= 2 then
-                -- Both lateral directions appear blocked; do not loop forever.
-                sideAlignState.active = false
-                sideAlignState.aligned = true
-            else
-                sideAlignState.direction = -sideAlignState.direction
-                sideAlignState.startedAt = now
-                sideAlignState.startX = px
-            end
-        end
-
-        local onSide = (sideAlignState.direction < 0 and dx >= 1.35)
-            or (sideAlignState.direction > 0 and dx <= -1.35)
-        if sideAlignState.active and not onSide then
-            setHeld("Punch", false)
-            setHeld("Jump", false)
-            setHeld("Left", sideAlignState.direction < 0)
-            setHeld("Right", sideAlignState.direction > 0)
-            stateLabel.Text = "Mengatur posisi • membawa Ghost ke samping player"
-            return
-        end
-
-        sideAlignState.active = false
-        sideAlignState.aligned = true
-        setHeld("Left", false)
-        setHeld("Right", false)
-    end
-
-    -- In range: stop walking, face the ghost, and tap Punch in short firing bursts.
-    -- A held key can behave like continuous melee on some builds, so release between shots.
+    -- In range: keep the character stationary. Aim the shot at the Ghost's actual
+    -- renderer position instead of walking sideways to create an artificial angle.
+    -- Do not fire if the executor cannot move the aim pointer: an untargeted shot
+    -- could miss or hit in the wrong direction.
     setHeld("Left", false)
     setHeld("Right", false)
     setHeld("Jump", false)
 
-    if now >= shotState.nextFaceAt then
-        if math.abs(dx) > 0.25 then
-            tapAction(dx < 0 and "Left" or "Right", 0.08)
+    local aimed = aimAtGhost(target)
+    if aimed then
+        if now >= shotState.nextShotAt then
+            tapAction("Punch", 0.16)
+            shotState.nextShotAt = now + 0.38
         end
-        shotState.nextFaceAt = now + 0.42
+        stateLabel.Text = string.format("Diam • aim terkunci ke Ghost • kind %s", tostring(target.kind))
+    else
+        stateLabel.Text = "Ghost dekat • fitur arah aim belum didukung executor"
     end
-
-    if now >= shotState.nextShotAt then
-        tapAction("Punch", 0.16)
-        shotState.nextShotAt = now + 0.38
-    end
-
-    stateLabel.Text = string.format("Ghost di samping player • tembak terarah • kind %s", tostring(target.kind))
 end
 
 startButton.MouseButton1Click:Connect(function()
@@ -965,4 +942,4 @@ task.spawn(function()
     end
 end)
 
-print("[AGH] Loaded. Dynamic scanner + 5x5 punch range + silent keybind save. On mobile, Growblox touch controls are auto-detected.")
+print("[AGH] Loaded. Dynamic scanner + 5x5 aimed shots (player stays still) + silent keybind save.")
