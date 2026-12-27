@@ -3,7 +3,7 @@
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
-      - Reads the six pooled ghost renderer records exposed by world.ghosts.set.
+      - Dynamically reacquires pooled ghost renderer records from each active world.
       - Uses each record's frame/x/y/kind values; does not use Workspace NPCs.
       - Also checks for a GUI object named BossGhost.
 
@@ -87,83 +87,86 @@ local function countTable(t)
     return n
 end
 
--- Find Growblox's custom API root (the game does not use a normal Humanoid character here).
-local apiRoot, gameWorld, ghostManager
-local getgcFn = getgc
-if type(getgcFn) == "function" then
+-- Find/reacquire Growblox runtime. Different worlds may rebuild the ghost manager
+-- and its pooled renderer table, so discovery is repeated while the UI is alive.
+local apiRoot, gameWorld, ghostManager, ghostSlots
+local stateTables = {}
+
+local function locateRuntime()
+    local getgcFn = getgc
+    if type(getgcFn) ~= "function" then return false end
     local ok, objects = pcall(getgcFn, true)
-    if ok and type(objects) == "table" then
-        for _, object in pairs(objects) do
-            if type(object) == "table" then
-                local w = rawget(object, "world")
-                if type(w) == "table" and type(rawget(w, "ghosts")) == "table" then
-                    local gm = rawget(w, "ghosts")
-                    if type(rawget(gm, "set")) == "function" then
-                        apiRoot, gameWorld, ghostManager = object, w, gm
-                        break
+    if not ok or type(objects) ~= "table" then return false end
+
+    for _, object in pairs(objects) do
+        if type(object) == "table" then
+            local w = rawget(object, "world")
+            local gm = type(w) == "table" and rawget(w, "ghosts") or nil
+            if type(gm) == "table" and type(rawget(gm, "set")) == "function" then
+                apiRoot, gameWorld, ghostManager = object, w, gm
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function findGhostSlots()
+    if not ghostManager or type(ghostManager.set) ~= "function" then return nil end
+    for i = 1, 40 do
+        local value = getUpvalue(ghostManager.set, i)
+        if type(value) == "table" then
+            local valid = 0
+            for _, record in pairs(value) do
+                if type(record) == "table"
+                    and finiteNumber(record.x) and finiteNumber(record.y)
+                    and finiteNumber(record.tx) and finiteNumber(record.ty)
+                    and finiteNumber(record.phase) and finiteNumber(record.kind)
+                    and isGuiObject(record.frame) then
+                    valid = valid + 1
+                end
+            end
+            -- Do not require exactly six records: pool size and population can vary by world.
+            if valid >= 1 then return value end
+        end
+    end
+    return nil
+end
+
+local function refreshRuntime()
+    local oldWorld, oldManager = gameWorld, ghostManager
+    locateRuntime()
+    if gameWorld ~= oldWorld or ghostManager ~= oldManager then
+        ghostSlots = nil
+        stateTables = {}
+    end
+    if not ghostSlots then ghostSlots = findGhostSlots() end
+
+    if gameWorld then
+        for _, candidate in pairs({ gameWorld.atTile, gameWorld.wrenchTile }) do
+            if type(candidate) == "function" then
+                for i = 1, 28 do
+                    local value = getUpvalue(candidate, i)
+                    if type(value) == "table"
+                        and finiteNumber(rawget(value, "px"))
+                        and finiteNumber(rawget(value, "py")) then
+                        stateTables[value] = true
                     end
                 end
             end
         end
     end
+    return ghostSlots ~= nil
 end
 
-if not ghostManager then
-    warn("[AGH] API Growblox / world.ghosts.set tidak ditemukan. Pastikan script dijalankan di dalam world.")
-    return
-end
+locateRuntime()
+refreshRuntime()
 
--- Locate the pooled array by its record schema rather than hard-coding one upvalue index.
-local ghostSlots
-for i = 1, 32 do
-    local value = getUpvalue(ghostManager.set, i)
-    if type(value) == "table" then
-        local valid, total = 0, 0
-        for _, record in pairs(value) do
-            total = total + 1
-            if type(record) == "table"
-                and finiteNumber(record.x) and finiteNumber(record.y)
-                and finiteNumber(record.tx) and finiteNumber(record.ty)
-                and finiteNumber(record.phase) and finiteNumber(record.kind)
-                and isGuiObject(record.frame) then
-                valid = valid + 1
-            end
-        end
-        if total == 6 and valid >= 4 then
-            ghostSlots = value
-            break
-        end
-    end
-end
-
-if not ghostSlots then
-    warn("[AGH] Slot ghost renderer belum terbaca. Tidak menjalankan auto hunt agar tidak salah target.")
-    return
-end
-
--- Player pixel/tile coordinates live in the shared game-state upvalue used by world.atTile/wrenchTile.
-local stateTables = {}
-local function rememberStateTable(value)
-    if type(value) == "table" and finiteNumber(rawget(value, "px")) and finiteNumber(rawget(value, "py")) then
-        stateTables[value] = true
-    end
-end
-
-for _, candidate in pairs({ gameWorld.atTile, gameWorld.wrenchTile }) do
-    if type(candidate) == "function" then
-        for i = 1, 24 do
-            local value = getUpvalue(candidate, i)
-            rememberStateTable(value)
-        end
-    end
-end
-
+-- Player pixel/tile coordinates are reacquired when the active world changes.
 local function playerPosition()
     for state in pairs(stateTables) do
         local x, y = rawget(state, "px"), rawget(state, "py")
-        if finiteNumber(x) and finiteNumber(y) then
-            return x, y
-        end
+        if finiteNumber(x) and finiteNumber(y) then return x, y end
     end
     return nil, nil
 end
@@ -210,8 +213,14 @@ make("TextLabel", {
     Font = Enum.Font.GothamBold, Text = "AUTO GHOST HUNTER", TextColor3 = Color3.fromRGB(255, 205, 55),
     TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
 }, header)
+local minimizeButton = make("TextButton", {
+    Size = UDim2.fromOffset(25, 25), Position = UDim2.new(1, -60, 0, 4), Text = "−",
+    TextColor3 = Color3.fromRGB(255, 220, 120), BackgroundColor3 = Color3.fromRGB(70, 43, 17),
+    BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 18,
+}, header)
+make("UICorner", { CornerRadius = UDim.new(0, 6) }, minimizeButton)
 local closeButton = make("TextButton", {
-    Size = UDim2.fromOffset(28, 25), Position = UDim2.new(1, -32, 0, 4), Text = "×",
+    Size = UDim2.fromOffset(25, 25), Position = UDim2.new(1, -32, 0, 4), Text = "×",
     TextColor3 = Color3.fromRGB(255, 220, 120), BackgroundColor3 = Color3.fromRGB(70, 43, 17),
     BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 18,
 }, header)
@@ -331,6 +340,7 @@ end
 
 local function getActiveGhosts()
     local list = {}
+    if type(ghostSlots) ~= "table" then return list end
     for index, record in pairs(ghostSlots) do
         if type(record) == "table" and isGuiObject(record.frame)
             and finiteNumber(record.x) and finiteNumber(record.y) then
@@ -433,7 +443,9 @@ local function huntStep()
     if not hunting then return end
     local ghosts = getActiveGhosts()
     if #ghosts == 0 then
-        stopHunting("Tidak ada ghost aktif • menunggu spawn")
+        releaseAll()
+        activeTarget = nil
+        stateLabel.Text = "Hunting aktif • menunggu Ghost muncul"
         return
     end
 
@@ -497,6 +509,19 @@ stopButton.MouseButton1Click:Connect(function()
 end)
 
 local minimized = false
+local fullPanelSize = UDim2.fromOffset(286, 244)
+minimizeButton.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    for _, child in ipairs(panel:GetChildren()) do
+        if child ~= header and child ~= panel:FindFirstChildOfClass("UICorner")
+            and child ~= panel:FindFirstChildOfClass("UIStroke") then
+            pcall(function() child.Visible = not minimized end)
+        end
+    end
+    panel.Size = minimized and UDim2.fromOffset(286, 34) or fullPanelSize
+    minimizeButton.Text = minimized and "+" or "−"
+end)
+
 closeButton.MouseButton1Click:Connect(function()
     stopHunting("UI ditutup.")
     alive = false
@@ -506,7 +531,12 @@ end)
 
 -- Main refresh loop: scanner runs immediately, even before Start Hunting is pressed.
 task.spawn(function()
+    local lastRuntimeRefresh = 0
     while alive do
+        if os.clock() - lastRuntimeRefresh >= 1.0 then
+            lastRuntimeRefresh = os.clock()
+            refreshRuntime()
+        end
         local ghosts = getActiveGhosts()
         countLabel.Text = "GHOST TERDETEKSI: " .. tostring(#ghosts)
 
@@ -543,11 +573,11 @@ task.spawn(function()
         elseif #ghosts > 0 and not bindMode then
             stateLabel.Text = "Scanner aktif • ghost ditemukan • tekan Start Hunting"
         elseif #ghosts == 0 and not hunting and not bindMode then
-            stateLabel.Text = "Scanner aktif • menunggu ghost"
+            stateLabel.Text = ghostSlots and "Scanner aktif • menunggu ghost" or "Scanner aktif • menunggu renderer world"
         end
 
         task.wait(0.12)
     end
 end)
 
-print("[AGH] Loaded. Ghost scan + ESP active. Bind Left/Right/Punch (Jump optional), equip Ghost Jar, then Start Hunting.")
+print("[AGH] Loaded. Dynamic world scanner + ESP active. Bind Left/Right/Punch (Jump optional), equip Ghost Jar, then Start Hunting.")
