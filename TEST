@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V14 AUTO GHOST JAR
+    AUTO GHOST HUNTER - GROWBLOX V15 HOLD GUN UNTIL CAUGHT
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -1133,6 +1133,8 @@ local function huntStep()
     -- disappears. Until then, keep that target locked and do not chase another one.
     if jarFlow.record then
         if jarFlow.worldRef and gameWorld ~= jarFlow.worldRef then
+            -- Safety: release held Gun/Touch if the player changes world.
+            releaseCapture()
             clearJarFlow()
             captureInput.completedRecord = nil
             activeTarget = nil
@@ -1147,6 +1149,8 @@ local function huntStep()
             end
         end
         if not jarTargetVisible then
+            -- Renderer disappearance confirms capture. Release only after this point.
+            releaseCapture()
             clearJarFlow()
             captureInput.completedRecord = nil
             activeTarget = nil
@@ -1218,7 +1222,15 @@ local function huntStep()
         setHeld("Right", false)
         setHeld("Down", false)
         setHeld("Jump", false)
-        releaseCapture()
+
+        -- Keep Mouse1/Touch held while placing the Jar and waiting for the catch.
+        -- Re-acquire only if an executor unexpectedly dropped the active input.
+        if not captureInput.held then
+            holdOnGhost(target)
+        end
+        if captureInput.held and captureInput.targetRecord == target.record then
+            updateCaptureOnGhost(target)
+        end
 
         if jarFlow.stage == "readyToPlace" and now >= (jarFlow.nextRetryAt or 0) then
             local placed, reason, tileX, tileY, itemId, inventoryBefore = placeGhostJarAtCharacter()
@@ -1250,7 +1262,9 @@ local function huntStep()
                     and currentCount < jarFlow.inventoryBefore
                 if tileConfirmed or inventoryChanged then
                     jarFlow.verified = true
-                    stateLabel.Text = "Ghost Jar terpasang • menunggu Ghost tertangkap"
+                    stateLabel.Text = touchCaptureMode
+                        and "Ghost Jar terpasang • Touch tetap ditahan sampai Ghost tertangkap"
+                        or "Ghost Jar terpasang • Mouse1 tetap ditahan sampai Ghost tertangkap"
                 elseif (jarFlow.placeAttempts or 0) < 3 then
                     jarFlow.stage = "readyToPlace"
                     jarFlow.nextRetryAt = now + 1.6
@@ -1261,8 +1275,10 @@ local function huntStep()
                 end
             else
                 stateLabel.Text = jarFlow.verified
-                    and "Ghost Jar terpasang • menunggu Ghost tertangkap"
-                    or "Ghost Jar dikirim • memverifikasi tile karakter"
+                    and (touchCaptureMode
+                        and "Ghost Jar terpasang • Touch tetap ditahan sampai Ghost tertangkap"
+                        or "Ghost Jar terpasang • Mouse1 tetap ditahan sampai Ghost tertangkap")
+                    or "Ghost Jar dikirim • tembakan tetap ditahan sambil verifikasi"
             end
         else
             stateLabel.Text = "Ghost sudah di karakter • menyiapkan Ghost Jar"
@@ -1276,7 +1292,8 @@ local function huntStep()
     if captureInput.held and captureInput.targetRecord == target.record then
         updateCaptureOnGhost(target)
         if math.abs(dx) <= 0.65 and math.abs(dy) <= 0.65 then
-            releaseCapture()
+            -- Keep the Gun/Touch held across Jar placement; early release can let
+            -- the Ghost escape before the Jar registers the catch.
             setHeld("Left", false)
             setHeld("Right", false)
             setHeld("Down", false)
@@ -1290,7 +1307,9 @@ local function huntStep()
             jarFlow.inventoryBefore = nil
             jarFlow.verified = false
             jarFlow.verifyAt = 0
-            stateLabel.Text = "Ghost sampai ke karakter • memasang Ghost Jar"
+            stateLabel.Text = touchCaptureMode
+                and "Ghost sampai di tile karakter • memasang Jar, Touch tetap ditahan"
+                or "Ghost sampai di tile karakter • memasang Jar, Mouse1 tetap ditahan"
             return
         end
 
@@ -1498,8 +1517,8 @@ startButton.MouseButton1Click:Connect(function()
     startButton.Text = "HUNTING ON"
     startButton.BackgroundColor3 = Color3.fromRGB(46, 123, 70)
     stateLabel.Text = touchCaptureMode
-        and "Auto hunt aktif • Touch Ghost → Auto Jar"
-        or "Auto hunt aktif • Mouse1 Ghost → Auto Jar"
+        and "Auto hunt aktif • Touch tetap ditahan sampai Jar menangkap Ghost"
+        or "Auto hunt aktif • Mouse1 tetap ditahan sampai Jar menangkap Ghost"
 end)
 
 stopButton.MouseButton1Click:Connect(function()
@@ -1594,4 +1613,4 @@ task.spawn(function()
 end)
 
 discoverJarRuntime(true)
-print("[AGH] Loaded V14. Ghost Gun hold -> dynamic inventory Ghost Jar at player tile -> wait for catch -> next Ghost.")
+print("[AGH] Loaded V15. Gun/Touch stays held through Jar placement and releases only after capture confirmation.")
