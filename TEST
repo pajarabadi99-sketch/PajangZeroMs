@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V15 HOLD GUN UNTIL CAUGHT
+    AUTO GHOST HUNTER - GROWBLOX V16 FRONT-TILE GUN AIM
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -10,10 +10,11 @@
     Hunting:
       - Saves movement keybinds silently (Left / Right / Down / Jump).
       - Chases horizontal X and vertical tile-row Y together.
-      - When a Ghost enters the 5x5 tile capture area, holds input at its screen position.
-      - Desktop: coordinate MouseButton1 DOWN until the Ghost reaches the player.
-      - Touch device: VirtualInputManager SendTouchEvent Begin/End at the Ghost position.
-      - Does not move the physical cursor or move the touch point during capture.
+      - When a Ghost enters the 5x5 tile capture area, aim Gun at +1 tile in front of player.
+      - Desktop: coordinate MouseButton1 DOWN at the front tile until the Ghost is caught.
+      - Touch device: VirtualInputManager SendTouchEvent Begin/End at the same front tile.
+      - Aim point stays fixed; no cursor/touch movement follows the Ghost.
+      - Yellow ring shows the exact +1-tile Gun aim point during capture.
       - After the Ghost reaches the player, discovers the real Ghost Jar item ID from Growblox item data.
       - Places one Ghost Jar on the player's current foreground tile using the native SetTile routine.
       - Locks onto that Ghost until its renderer disappears, then automatically selects the next Ghost.
@@ -54,11 +55,13 @@ local hunting = false
 local bindMode = nil
 local keybinds = { Left = nil, Right = nil, Down = nil, Jump = nil }
 local heldKeys = {}
+local lastFacingDirection = 1 -- Growblox horizontal facing: +1 right, -1 left.
 local activeTarget = nil
 local captureInput = {
     held = false, mode = nil, api = nil, x = nil, y = nil,
     targetIndex = nil, targetRecord = nil, completedRecord = nil,
-    lastError = nil, lastUpdate = 0, startedAt = 0, startDistance = nil, preferApi = "VirtualUser",
+    lastError = nil, lastUpdate = 0, startedAt = 0, startDistance = nil,
+    facing = nil, preferApi = "VirtualUser",
 }
 local jarFlow = {
     record = nil, index = nil, stage = nil, nextRetryAt = 0,
@@ -663,7 +666,7 @@ make("UICorner", { CornerRadius = UDim.new(0, 7) }, stopButton)
 
 local footer = make("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 241), Size = UDim2.new(1, -24, 0, 18),
-    Font = Enum.Font.Gotham, Text = "Gun hold → Ghost Jar tile karakter → next Ghost.", TextColor3 = Color3.fromRGB(145, 145, 145),
+    Font = Enum.Font.Gotham, Text = "Gun aim +1 tile → Ghost Jar tile karakter → next Ghost.", TextColor3 = Color3.fromRGB(145, 145, 145),
     TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 }, panel)
 
@@ -778,6 +781,31 @@ local function setEsp(index, frame, label)
     return true
 end
 
+local gunAimMarker = make("Frame", {
+    Name = "AGH_GunAimPoint",
+    Size = UDim2.fromOffset(12, 12),
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 2,
+    BorderColor3 = Color3.fromRGB(255, 220, 55),
+    Visible = false,
+    ZIndex = 80,
+    Active = false,
+    Selectable = false,
+}, screenGui)
+pcall(function() gunAimMarker.Interactable = false end)
+make("UICorner", { CornerRadius = UDim.new(1, 0) }, gunAimMarker)
+
+local function showGunAimMarker(x, y)
+    if not gunAimMarker then return end
+    gunAimMarker.Position = UDim2.fromOffset(x, y)
+    gunAimMarker.Visible = true
+end
+
+local function hideGunAimMarker()
+    if gunAimMarker then gunAimMarker.Visible = false end
+end
+
 local function getActiveGhosts()
     local list = {}
     if type(ghostSlots) ~= "table" then return list end
@@ -797,18 +825,90 @@ local function getActiveGhosts()
     return list
 end
 
--- Screen-space capture input. Desktop uses Mouse1; touch devices use a real
--- virtual touch Begin/End pair. No mouse-move event is emitted and the touch
--- point remains fixed while the Ghost is being pulled toward the player.
-local function ghostScreenPosition(ghost)
+-- Gun aim is NOT placed on the Ghost sprite. Growblox pulls a Ghost toward
+-- the gun's aim point, which must be exactly one tile in front of the player.
+-- The Ghost renderer shares the playfield parent; its center is the camera/player
+-- anchor used by the ESP tracer. The runtime exposes TileSize=32 and a 64px
+-- ghost-render reference size, so the one-tile offset scales with the live UI.
+local function facingFromValue(value)
+    if type(value) == "string" then
+        local v = string.lower(value)
+        if v == "left" or v == "west" or v == "-1" then return -1 end
+        if v == "right" or v == "east" or v == "1" then return 1 end
+    elseif type(value) == "number" and value ~= 0 then
+        return value < 0 and -1 or 1
+    elseif type(value) == "boolean" then
+        return value and 1 or -1
+    end
+    return nil
+end
+
+local function nativeFacingDirection()
+    local sources = { apiRoot, gameWorld }
+    for _, source in ipairs(sources) do
+        if type(source) == "table" then
+            local direction = facingFromValue(rawget(source, "facing"))
+                or facingFromValue(rawget(source, "face"))
+                or facingFromValue(rawget(source, "direction"))
+            if direction then return direction end
+        end
+    end
+    for state in pairs(stateTables) do
+        local direction = facingFromValue(rawget(state, "facing"))
+            or facingFromValue(rawget(state, "face"))
+            or facingFromValue(rawget(state, "direction"))
+        if direction then return direction end
+    end
+    return nil
+end
+
+local function resolveGunFacing(dx)
+    local nativeDirection = nativeFacingDirection()
+    if nativeDirection then
+        lastFacingDirection = nativeDirection
+        return nativeDirection
+    end
+    -- During approach, the Ghost's side is the reliable fallback for facing.
+    if finiteNumber(dx) and math.abs(dx) > 0.20 then
+        lastFacingDirection = dx > 0 and 1 or -1
+    end
+    return lastFacingDirection
+end
+
+local function gunTilePixelSize(frame)
+    local logicalTileSize, ghostReferenceSize = 32, 64
+    if ghostManager and type(ghostManager.set) == "function" then
+        for i = 1, 40 do
+            local value = getUpvalue(ghostManager.set, i)
+            if i == 2 and type(value) == "number" and value > 0 then
+                ghostReferenceSize = value
+            elseif type(value) == "table" then
+                local ui = rawget(value, "UI")
+                if type(ui) == "table" then
+                    local tileSize = tonumber(rawget(ui, "TileSize"))
+                    if tileSize and tileSize > 0 then logicalTileSize = tileSize end
+                end
+            end
+        end
+    end
+    local renderedGhostSize = 0
+    pcall(function() renderedGhostSize = frame.AbsoluteSize.Y end)
+    if renderedGhostSize > 0 and ghostReferenceSize > 0 then
+        local scaled = renderedGhostSize * logicalTileSize / ghostReferenceSize
+        if scaled >= 6 and scaled <= 160 then return scaled end
+    end
+    return logicalTileSize
+end
+
+local function gunAimScreenPosition(ghost, facingDirection)
     local frame = ghost and ghost.record and ghost.record.frame
     if not isGuiObject(frame) then return nil, nil end
-    local ok, x, y = pcall(function()
-        local p, size = frame.AbsolutePosition, frame.AbsoluteSize
-        return p.X + size.X * 0.5, p.Y + size.Y * 0.5
-    end)
-    if not ok or type(x) ~= "number" or type(y) ~= "number" then return nil, nil end
-    return x, y
+    local origin = playerViewCenter(frame)
+    if not origin then return nil, nil end
+    local tilePixels = gunTilePixelSize(frame)
+    local direction = facingDirection or lastFacingDirection
+    -- Aim one complete tile ahead of the character, on the player's row.
+    return origin.X + direction * tilePixels, origin.Y
 end
 
 local function releaseCapture()
@@ -835,14 +935,17 @@ local function releaseCapture()
     captureInput.mode, captureInput.api = nil, nil
     captureInput.x, captureInput.y = nil, nil
     captureInput.targetIndex, captureInput.targetRecord = nil, nil
+    captureInput.facing = nil
     captureInput.lastUpdate = 0
+    hideGunAimMarker()
 end
 
-local function holdOnGhost(ghost)
+local function holdOnGhost(ghost, facingDirection)
     if captureInput.held then return captureInput.targetRecord == ghost.record end
-    local x, y = ghostScreenPosition(ghost)
+    local direction = facingDirection or resolveGunFacing(ghost.x - (select(1, playerPosition()) or ghost.x))
+    local x, y = gunAimScreenPosition(ghost, direction)
     if not x then
-        captureInput.lastError = "Koordinat layar Ghost tidak terbaca"
+        captureInput.lastError = "Koordinat tile aim Gun tidak terbaca"
         return false
     end
 
@@ -853,16 +956,16 @@ local function holdOnGhost(ghost)
             return false
         end
         ok, err = pcall(function()
-            -- Begin starts one persistent finger. Change events below keep that
-            -- finger on the rendered Ghost while it is being pulled in.
+            -- Begin a persistent finger on the Gun aim tile, one tile ahead
+            -- of the character. It stays fixed there for the whole capture.
             VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Begin.Value, x, y)
         end)
         if ok then
             captureInput.mode, captureInput.api = "touch", "VirtualInputManager"
         end
     else
-        -- Try VirtualUser first: it presses Mouse1 at the supplied screen point
-        -- without using mousemoveabs/mousemoverel or steering the physical cursor.
+        -- Try VirtualUser first: Mouse1 is held on the Gun aim tile in front
+        -- of the character, not on the Ghost sprite itself.
         if captureInput.preferApi == "VirtualUser" and VirtualUser
             and type(VirtualUser.Button1Down) == "function" then
             ok, err = pcall(function()
@@ -896,8 +999,10 @@ local function holdOnGhost(ghost)
     captureInput.held = true
     captureInput.x, captureInput.y = x, y
     captureInput.targetIndex, captureInput.targetRecord = ghost.index, ghost.record
+    captureInput.facing = direction
     captureInput.lastError = nil
     captureInput.lastUpdate = os.clock()
+    showGunAimMarker(x, y)
     captureInput.startedAt = os.clock()
     local px, py = playerPosition()
     captureInput.startDistance = (px and py) and (math.abs(ghost.x - px) + math.abs(ghost.y - py)) or nil
@@ -906,22 +1011,8 @@ end
 
 local function updateCaptureOnGhost(ghost)
     if not captureInput.held or captureInput.targetRecord ~= ghost.record then return end
-    -- Mobile touches are persistent fingers: send Change so the finger follows
-    -- the live Ghost renderer instead of staying at its old screen coordinate.
-    if captureInput.mode == "touch" and os.clock() - (captureInput.lastUpdate or 0) >= 0.10 then
-        local x, y = ghostScreenPosition(ghost)
-        if x then
-            local ok, err = pcall(function()
-                VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Change.Value, x, y)
-            end)
-            if ok then
-                captureInput.x, captureInput.y = x, y
-                captureInput.lastUpdate = os.clock()
-            else
-                captureInput.lastError = tostring(err)
-            end
-        end
-    end
+    -- Deliberately do not move Mouse1/Touch toward the Ghost. The Gun aim stays
+    -- fixed at +1 tile in front of the character while the Ghost is pulled in.
 end
 
 local function sendKey(key, down)
@@ -1001,6 +1092,8 @@ end
 
 local function setHeld(action, down)
     if not action then return end
+    if down and action == "Left" then lastFacingDirection = -1 end
+    if down and action == "Right" then lastFacingDirection = 1 end
     if down and not heldKeys[action] then
         if sendAction(action, true) then heldKeys[action] = true end
     elseif not down and heldKeys[action] then
@@ -1226,7 +1319,7 @@ local function huntStep()
         -- Keep Mouse1/Touch held while placing the Jar and waiting for the catch.
         -- Re-acquire only if an executor unexpectedly dropped the active input.
         if not captureInput.held then
-            holdOnGhost(target)
+            holdOnGhost(target, captureInput.facing or resolveGunFacing(dx))
         end
         if captureInput.held and captureInput.targetRecord == target.record then
             updateCaptureOnGhost(target)
@@ -1338,10 +1431,11 @@ local function huntStep()
         end
     end
 
-    -- Capture starts only inside the 5x5 tile area. A Mouse1 or Touch DOWN is
-    -- sent at the Ghost's rendered position and held until it reaches the player.
+    -- Capture starts only inside the 5x5 tile area. Mouse1/Touch is aimed at
+    -- the tile exactly one step in front of the character, then held there.
     if captureInRange then
-        if holdOnGhost(target) then
+        local gunFacing = resolveGunFacing(dx)
+        if holdOnGhost(target, gunFacing) then
             setHeld("Left", false)
             setHeld("Right", false)
             setHeld("Down", false)
@@ -1613,4 +1707,4 @@ task.spawn(function()
 end)
 
 discoverJarRuntime(true)
-print("[AGH] Loaded V15. Gun/Touch stays held through Jar placement and releases only after capture confirmation.")
+print("[AGH] Loaded V16. Gun aim fixed at +1 tile in front; yellow ring marks aim point; held through Jar placement until capture confirmation.")
