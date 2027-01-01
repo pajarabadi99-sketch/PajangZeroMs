@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V17 FRONT-TILE GUN AIM (NO ESP LINE)
+    AUTO GHOST HUNTER - GROWBLOX V18 CURSOR FRONT-TILE AIM (NO ESP LINE)
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -11,9 +11,9 @@
       - Saves movement keybinds silently (Left / Right / Down / Jump).
       - Chases horizontal X and vertical tile-row Y together.
       - When a Ghost enters the 5x5 tile capture area, aim Gun at +1 tile in front of player.
-      - Desktop: coordinate MouseButton1 DOWN at the front tile until the Ghost is caught.
+      - Desktop: moves the simulated mouse cursor to the front tile, then holds MouseButton1.
       - Touch device: VirtualInputManager SendTouchEvent Begin/End at the same front tile.
-      - Aim point stays fixed; no cursor/touch movement follows the Ghost.
+      - Aim stays at +1 tile in front of the player; it never tracks the Ghost sprite.
       - Yellow ring shows the exact +1-tile Gun aim point during capture.
       - After the Ghost reaches the player, discovers the real Ghost Jar item ID from Growblox item data.
       - Places one Ghost Jar on the player's current foreground tile using the native SetTile routine.
@@ -892,6 +892,41 @@ local function gunAimScreenPosition(ghost, facingDirection)
     return origin.X + direction * tilePixels, origin.Y
 end
 
+-- Move the in-game mouse pointer to the Gun aim point before pressing Mouse1.
+-- V17 only sent a button event at (x,y); it never moved the cursor, so games
+-- that derive Gun aim from the pointer kept aiming wherever the old cursor was.
+local function moveMouseTo(x, y)
+    if VirtualInputManager and type(VirtualInputManager.SendMouseMoveEvent) == "function" then
+        local ok = pcall(function()
+            VirtualInputManager:SendMouseMoveEvent(x, y, game)
+        end)
+        if not ok then
+            ok = pcall(function()
+                VirtualInputManager:SendMouseMoveEvent(x, y)
+            end)
+        end
+        if ok then return true, "VirtualInputManager" end
+    end
+
+    -- Executor fallbacks: absolute move first, then relative move from current pointer.
+    if type(mousemoveabs) == "function" then
+        local ok = pcall(mousemoveabs, x, y)
+        if ok then return true, "mousemoveabs" end
+    end
+
+    if type(mousemoverel) == "function" then
+        local ok, current = pcall(function()
+            return UserInputService:GetMouseLocation()
+        end)
+        if ok and current then
+            local moved = pcall(mousemoverel, x - current.X, y - current.Y)
+            if moved then return true, "mousemoverel" end
+        end
+    end
+
+    return false, nil
+end
+
 local function releaseCapture()
     if not captureInput.held then return end
     local x, y = captureInput.x or 0, captureInput.y or 0
@@ -945,8 +980,15 @@ local function holdOnGhost(ghost, facingDirection)
             captureInput.mode, captureInput.api = "touch", "VirtualInputManager"
         end
     else
-        -- Try VirtualUser first: Mouse1 is held on the Gun aim tile in front
-        -- of the character, not on the Ghost sprite itself.
+        -- The Gun aims from the live cursor position. Move the pointer first,
+        -- then press Mouse1 at that same +1-tile point and keep it held.
+        local moved = moveMouseTo(x, y)
+        if not moved then
+            captureInput.lastError = "API gerak kursor tidak tersedia (SendMouseMoveEvent / mousemoveabs)"
+            return false
+        end
+
+        -- Keep the existing executor fallback order, but always move the cursor first.
         if captureInput.preferApi == "VirtualUser" and VirtualUser
             and type(VirtualUser.Button1Down) == "function" then
             ok, err = pcall(function()
@@ -959,13 +1001,22 @@ local function holdOnGhost(ghost, facingDirection)
             if ok then captureInput.mode, captureInput.api = "mouse", "VirtualUser" end
         end
 
-        -- Fallback to VirtualInputManager. Also used first when VirtualUser is
-        -- unavailable or has thrown an error.
         if not ok and VirtualInputManager and type(VirtualInputManager.SendMouseButtonEvent) == "function" then
             ok, err = pcall(function()
                 VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
             end)
             if ok then captureInput.mode, captureInput.api = "mouse", "VirtualInputManager" end
+        end
+
+        if not ok and VirtualUser and type(VirtualUser.Button1Down) == "function" then
+            ok, err = pcall(function()
+                pcall(function() VirtualUser:CaptureController() end)
+                VirtualUser:Button1Down(
+                    Vector2.new(x, y),
+                    workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new()
+                )
+            end)
+            if ok then captureInput.mode, captureInput.api = "mouse", "VirtualUser" end
         end
 
         if not ok and not err then err = "Mouse1 input tidak tersedia" end
@@ -992,8 +1043,8 @@ end
 
 local function updateCaptureOnGhost(ghost)
     if not captureInput.held or captureInput.targetRecord ~= ghost.record then return end
-    -- Deliberately do not move Mouse1/Touch toward the Ghost. The Gun aim stays
-    -- fixed at +1 tile in front of the character while the Ghost is pulled in.
+    -- Do not move the cursor toward the Ghost sprite. It remains aimed at the
+    -- fixed +1 tile point in front of the player while the Ghost is pulled in.
 end
 
 local function sendKey(key, down)
@@ -1436,7 +1487,7 @@ local function huntStep()
         end
     end
 
-    -- Never move the user's physical mouse pointer from the automation loop.
+    -- Cursor movement is performed only when capture starts, at the +1-tile Gun aim point.
 
     -- Finish evaluating the previous upward jump without delaying horizontal chase.
     if jumpState.pending and now >= jumpState.checkAt then
@@ -1578,6 +1629,10 @@ startButton.MouseButton1Click:Connect(function()
             stateLabel.Text = "Executor HP belum menyediakan VIM SendTouchEvent."
             return
         end
+    elseif not ((VirtualInputManager and type(VirtualInputManager.SendMouseMoveEvent) == "function")
+        or type(mousemoveabs) == "function" or type(mousemoverel) == "function") then
+        stateLabel.Text = "Executor tidak menyediakan API gerak kursor untuk Gun aim."
+        return
     elseif (not VirtualInputManager or type(VirtualInputManager.SendMouseButtonEvent) ~= "function")
         and (not VirtualUser or type(VirtualUser.Button1Down) ~= "function") then
         stateLabel.Text = "Executor tidak menyediakan Mouse1 input (VIM / VirtualUser)."
