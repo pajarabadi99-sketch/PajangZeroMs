@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V10
+    AUTO GHOST HUNTER - GROWBLOX V12 TOUCH + MOUSE CAPTURE
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -8,19 +8,19 @@
       - Shows a box and tracer for visible Ghosts.
 
     Hunting:
-      - Configures Left, Right, Down, Punch, and optional Jump keybinds; saves them silently.
-      - Keeps the equipped Ghost Jar; does not activate a Tool or fire a gun.
+      - Saves movement keybinds silently (Left / Right / Down / Jump).
       - Chases horizontal X and vertical tile-row Y together.
-      - Jumps toward upper Ghosts while maintaining horizontal movement.
-      - Starts Down+Jump descent when close enough to a lower Ghost, while correcting X.
-      - Requires a close X distance and matching Y row before rapid Punch.
-      - Does not move or capture the desktop pointer; the mouse remains under user control.
-      - Punch remains on the configured game key. Native directional aim is not claimed.
+      - When a Ghost enters the 5x5 tile capture area, holds input at its screen position.
+      - Desktop: coordinate MouseButton1 DOWN until the Ghost reaches the player.
+      - Touch device: VirtualInputManager SendTouchEvent Begin/End at the Ghost position.
+      - Does not move the physical cursor or move the touch point during capture.
+      - Releases held input on capture, world transition, STOP, or UI close.
       - Reacquires runtime state when the player changes world.
 
     Limitations:
-      - Down+Jump depends on Growblox platform collision/control behavior and needs in-game testing.
-      - Pointer tracking is not proof of Growblox native aim; a native aim API signature has not been verified.
+      - Desktop capture requires VirtualInputManager:SendMouseButtonEvent.
+      - Touch capture requires VirtualInputManager:SendTouchEvent; executor support must be tested in-game.
+      - Down+Jump depends on Growblox platform collision/control behavior.
       - Ghost kind is shown numerically because the kind mapping is unknown.
 ]]
 
@@ -48,9 +48,10 @@ local VirtualInputManager = safeGetService("VirtualInputManager")
 local alive = true
 local hunting = false
 local bindMode = nil
-local keybinds = { Left = nil, Right = nil, Down = nil, Punch = nil, Jump = nil }
+local keybinds = { Left = nil, Right = nil, Down = nil, Jump = nil }
 local heldKeys = {}
 local activeTarget = nil
+local captureInput = { held = false, mode = nil, x = nil, y = nil, targetIndex = nil, targetRecord = nil, completedRecord = nil }
 local httpService = safeGetService("HttpService")
 local CONFIG_FILE = "AGH_Growblox_Config.json"
 local configLoaded = false
@@ -70,7 +71,7 @@ local function applySavedConfig(data)
     local saved = data.keybinds or data
     if type(saved) ~= "table" then return false end
     local applied = false
-    for _, action in ipairs({ "Left", "Right", "Down", "Punch", "Jump" }) do
+    for _, action in ipairs({ "Left", "Right", "Down", "Jump" }) do
         local keyName = saved[action]
         if type(keyName) == "string" and keyName ~= "" then
             local ok, key = pcall(function() return Enum.KeyCode[keyName] end)
@@ -104,7 +105,7 @@ end
 
 local function saveConfig()
     local data = { version = 2, keybinds = {} }
-    for _, action in ipairs({ "Left", "Right", "Down", "Punch", "Jump" }) do
+    for _, action in ipairs({ "Left", "Right", "Down", "Jump" }) do
         local key = keybinds[action]
         if key then data.keybinds[action] = key.Name end
     end
@@ -281,7 +282,8 @@ end
 
 -- On touch-only devices, try to reuse Growblox's own on-screen control buttons.
 -- This avoids asking phone users to bind physical keyboard keys.
-local mobileOnly = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local touchCaptureMode = UserInputService.TouchEnabled
+local mobileOnly = touchCaptureMode and not UserInputService.KeyboardEnabled
 local mobileButtons = { Left = nil, Right = nil, Down = nil, Punch = nil, Jump = nil }
 local mobileAliases = {
     Left = { "left", "moveleft", "arrowleft" },
@@ -391,12 +393,12 @@ local stateLabel = make("TextLabel", {
 
 local bindHeader = make("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 96), Size = UDim2.new(1, -24, 0, 18),
-    Font = Enum.Font.GothamBold, Text = "KEYBIND: Left / Right / Down / Punch / Jump",
+    Font = Enum.Font.GothamBold, Text = "KEYBIND: Left / Right / Down / Jump",
     TextColor3 = Color3.fromRGB(220, 185, 90), TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 }, panel)
 
 local bindButtons = {}
-local bindOrder = { "Left", "Right", "Punch", "Jump", "Down" }
+local bindOrder = { "Left", "Right", "Jump", "Down" }
 for i, name in ipairs(bindOrder) do
     local col = (i - 1) % 2
     local row = math.floor((i - 1) / 2)
@@ -427,14 +429,14 @@ make("UICorner", { CornerRadius = UDim.new(0, 7) }, stopButton)
 
 local footer = make("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 241), Size = UDim2.new(1, -24, 0, 18),
-    Font = Enum.Font.Gotham, Text = "Down = drop platform • Ghost Jar equipped.", TextColor3 = Color3.fromRGB(145, 145, 145),
+    Font = Enum.Font.Gotham, Text = "Auto tap/hold Ghost • Ghost Jar equipped.", TextColor3 = Color3.fromRGB(145, 145, 145),
     TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 }, panel)
 
 if mobileOnly then
-    bindHeader.Text = "MOBILE INPUT • memakai tombol kontrol Growblox"
+    bindHeader.Text = "MOBILE INPUT • kontrol gerak layar + touch capture"
     for _, button in pairs(bindButtons) do button.Visible = false end
-    stateLabel.Text = "Mode HP aktif • membaca tombol layar Growblox"
+    stateLabel.Text = "Mode HP aktif • sentuh/hold Ghost saat capture"
 elseif configLoaded then
     stateLabel.Text = "Keybind lama berhasil dipulihkan • scanner aktif"
 end
@@ -561,10 +563,79 @@ local function getActiveGhosts()
     return list
 end
 
--- Mouse/pointer aim intentionally disabled. The previous implementation moved the
--- physical pointer to the Ghost every hunting tick, causing jitter and preventing
--- manual mouse control. Directional aim remains game-native/manual until its API
--- can be verified from the live Growblox runtime.
+-- Screen-space capture input. Desktop uses Mouse1; touch devices use a real
+-- virtual touch Begin/End pair. No mouse-move event is emitted and the touch
+-- point remains fixed while the Ghost is being pulled toward the player.
+local function ghostScreenPosition(ghost)
+    local frame = ghost and ghost.record and ghost.record.frame
+    if not isGuiObject(frame) then return nil, nil end
+    local ok, x, y = pcall(function()
+        local p, size = frame.AbsolutePosition, frame.AbsoluteSize
+        return p.X + size.X * 0.5, p.Y + size.Y * 0.5
+    end)
+    if not ok or type(x) ~= "number" or type(y) ~= "number" then return nil, nil end
+    return x, y
+end
+
+local function releaseCapture()
+    if not captureInput.held then return end
+    local x, y = captureInput.x or 0, captureInput.y or 0
+    if captureInput.mode == "touch" then
+        if VirtualInputManager and type(VirtualInputManager.SendTouchEvent) == "function" then
+            pcall(function()
+                VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.End.Value, x, y)
+            end)
+        end
+    elseif captureInput.mode == "mouse" then
+        if VirtualInputManager and type(VirtualInputManager.SendMouseButtonEvent) == "function" then
+            pcall(function()
+                VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+            end)
+        end
+    end
+    captureInput.held = false
+    captureInput.mode = nil
+    captureInput.x, captureInput.y = nil, nil
+    captureInput.targetIndex, captureInput.targetRecord = nil, nil
+end
+
+local function holdOnGhost(ghost)
+    if captureInput.held then return captureInput.targetRecord == ghost.record end
+    local x, y = ghostScreenPosition(ghost)
+    if not x then return false end
+
+    local ok = false
+    if touchCaptureMode then
+        if not VirtualInputManager or type(VirtualInputManager.SendTouchEvent) ~= "function" then
+            return false
+        end
+        -- Roblox VirtualInputManager touch signature: (touchId, state, x, y).
+        -- Touch id 1 is reserved by this script and kept down until releaseCapture().
+        ok = pcall(function()
+            VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Begin.Value, x, y)
+        end)
+        if ok then captureInput.mode = "touch" end
+    else
+        if not VirtualInputManager or type(VirtualInputManager.SendMouseButtonEvent) ~= "function" then
+            return false
+        end
+        -- Do NOT call SendMouseMoveEvent: coordinates are only the click target.
+        ok = pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+        end)
+        if ok then captureInput.mode = "mouse" end
+    end
+
+    if not ok then
+        captureInput.mode = nil
+        return false
+    end
+    captureInput.held = true
+    captureInput.x, captureInput.y = x, y
+    captureInput.targetIndex, captureInput.targetRecord = ghost.index, ghost.record
+    return true
+end
+
 local function sendKey(key, down)
     if not key then return false end
     local ok = false
@@ -637,6 +708,7 @@ local function releaseAll()
         sendAction(action, false)
     end
     heldKeys = {}
+    releaseCapture()
 end
 
 local function setHeld(action, down)
@@ -690,11 +762,21 @@ local function distanceTo(ghost, px, py)
 end
 
 local function chooseTarget(ghosts, px, py)
+    -- While capture input is held, never switch to another Ghost mid-capture.
+    if captureInput.held then
+        for _, ghost in ipairs(ghosts) do
+            if ghost.record == captureInput.targetRecord then return ghost end
+        end
+        return nil
+    end
+
     local best, bestDistance
     for _, ghost in ipairs(ghosts) do
-        local d = distanceTo(ghost, px, py)
-        if not bestDistance or d < bestDistance then
-            best, bestDistance = ghost, d
+        if ghost.record ~= captureInput.completedRecord then
+            local d = distanceTo(ghost, px, py)
+            if not bestDistance or d < bestDistance then
+                best, bestDistance = ghost, d
+            end
         end
     end
     return best
@@ -715,7 +797,6 @@ local jumpState = {
     failedAttempts = 0,
     targetIndex = nil,
 }
-local shotState = { targetIndex = nil, nextShotAt = 0 }
 local descendState = { targetIndex = nil, pending = false, baselineY = nil, checkAt = 0, nextAt = 0, failedAttempts = 0 }
 
 local function tapAction(action, holdSeconds)
@@ -728,11 +809,6 @@ local function tapAction(action, holdSeconds)
 end
 
 local function resetTargetActions(targetIndex)
-    if shotState.targetIndex ~= targetIndex then
-        setHeld("Punch", false)
-        shotState.targetIndex = targetIndex
-        shotState.nextShotAt = 0
-    end
     if jumpState.targetIndex ~= targetIndex then
         jumpState.targetIndex = targetIndex
         jumpState.pending = false
@@ -755,10 +831,20 @@ local function huntStep()
     if not hunting then return end
 
     local ghosts = getActiveGhosts()
+    if captureInput.completedRecord then
+        local stillVisible = false
+        for _, ghost in ipairs(ghosts) do
+            if ghost.record == captureInput.completedRecord then
+                stillVisible = true
+                break
+            end
+        end
+        if not stillVisible then captureInput.completedRecord = nil end
+    end
     if #ghosts == 0 then
         releaseAll()
+        captureInput.completedRecord = nil
         activeTarget = nil
-        shotState.targetIndex = nil
         jumpState.pending = false
         jumpState.blockedJumpX = nil
         descendState.pending = false
@@ -799,9 +885,49 @@ local function huntStep()
     -- a jump toward an upper Ghost; for a lower Ghost, initiate a drop once close
     -- enough horizontally, while still allowing horizontal correction mid-drop.
     local sameTileRowY = math.abs(dy) <= ROW_Y_TOLERANCE
-    local punchInRange = math.abs(dx) <= ATTACK_X_RANGE and sameTileRowY
+    local captureInRange = math.abs(dx) <= 2.5 and math.abs(dy) <= 2.5
 
-    -- Never move the user's mouse pointer from the automation loop.
+    -- If the Ghost has already been pulled into the character, release capture input and
+    -- mark this renderer record completed so it is not grabbed again on the next tick.
+    if captureInput.held and captureInput.targetRecord == target.record then
+        if math.abs(dx) <= 0.65 and math.abs(dy) <= 0.65 then
+            releaseCapture()
+            captureInput.completedRecord = target.record
+            setHeld("Left", false)
+            setHeld("Right", false)
+            setHeld("Down", false)
+            setHeld("Jump", false)
+            stateLabel.Text = "Ghost sampai ke karakter • input capture dilepas"
+        else
+            setHeld("Left", false)
+            setHeld("Right", false)
+            setHeld("Down", false)
+            setHeld("Jump", false)
+            stateLabel.Text = "Menahan input • menarik Ghost ke karakter"
+        end
+        return
+    end
+
+    -- Capture starts only inside the 5x5 tile area. A Mouse1 or Touch DOWN is
+    -- sent at the Ghost's rendered position and held until it reaches the player.
+    if captureInRange then
+        setHeld("Left", false)
+        setHeld("Right", false)
+        setHeld("Down", false)
+        setHeld("Jump", false)
+        if holdOnGhost(target) then
+            stateLabel.Text = touchCaptureMode
+                and "Touch ditahan • Ghost ditarik ke posisi karakter"
+                or "Mouse1 ditahan • Ghost ditarik ke posisi karakter"
+        else
+            stateLabel.Text = touchCaptureMode
+                and "Touch hold gagal • executor perlu VIM SendTouchEvent"
+                or "Mouse1 hold gagal • executor perlu VIM mouse input"
+        end
+        return
+    end
+
+    -- Never move the user's physical mouse pointer from the automation loop.
 
     -- Finish evaluating the previous upward jump without delaying horizontal chase.
     if jumpState.pending and now >= jumpState.checkAt then
@@ -845,7 +971,6 @@ local function huntStep()
                 end
                 jumpState.routeFlipAt = now + 0.65
             end
-            setHeld("Punch", false)
             setHeld("Down", false)
             setHeld("Jump", false)
             setHeld("Left", jumpState.routeDirection < 0)
@@ -859,25 +984,6 @@ local function huntStep()
     -- offset. This is the key change: jumping/dropping no longer waits for exact X.
     setHeld("Left", dx < -MOVE_X)
     setHeld("Right", dx > MOVE_X)
-
-    if punchInRange then
-        setHeld("Down", false)
-        setHeld("Jump", false)
-        setHeld("Left", false)
-        setHeld("Right", false)
-        if now >= shotState.nextShotAt then
-            local fired = tapAction("Punch", mobileOnly and 0.12 or 0.075)
-            shotState.nextShotAt = now + 0.14
-            if not fired then
-                stateLabel.Text = "Ghost dalam jangkauan, tetapi tombol Punch belum tersedia"
-                return
-            end
-        end
-        stateLabel.Text = string.format("Sejajar Tile Y • rapid Punch • mouse bebas • kind %s", tostring(target.kind))
-        return
-    end
-
-    setHeld("Punch", false)
 
     -- Ghost is above (smaller Y): jump while moving left/right toward its X.
     -- No more requirement that abs(dx) <= 1.15 before a jump can start.
@@ -939,7 +1045,7 @@ local function huntStep()
     -- Vertically aligned but still outside the attack radius: continue horizontal chase.
     setHeld("Down", false)
     setHeld("Jump", false)
-    stateLabel.Text = "Mengejar Ghost pada Tile Y yang sama • Punch OFF • mouse bebas"
+    stateLabel.Text = "Mengejar Ghost pada Tile Y yang sama • belum capture"
 end
 
 startButton.MouseButton1Click:Connect(function()
@@ -949,12 +1055,22 @@ startButton.MouseButton1Click:Connect(function()
     end
     if mobileOnly then
         refreshMobileControls()
-        if not mobileButtons.Left or not mobileButtons.Right or not mobileButtons.Punch then
-            stateLabel.Text = "Kontrol mobile Growblox belum terbaca (Left/Right/Punch). Scanner tetap aktif."
+        if not mobileButtons.Left or not mobileButtons.Right then
+            stateLabel.Text = "Kontrol mobile Left/Right belum terbaca. Scanner tetap aktif."
             return
         end
-    elseif not keybinds.Left or not keybinds.Right or not keybinds.Punch then
-        stateLabel.Text = "Set Left, Right, dan Punch dulu. Jump opsional."
+    elseif not keybinds.Left or not keybinds.Right then
+        stateLabel.Text = "Set Left dan Right dulu. Jump/Down opsional."
+        return
+    end
+
+    if touchCaptureMode then
+        if not VirtualInputManager or type(VirtualInputManager.SendTouchEvent) ~= "function" then
+            stateLabel.Text = "Executor HP belum menyediakan VIM SendTouchEvent."
+            return
+        end
+    elseif not VirtualInputManager or type(VirtualInputManager.SendMouseButtonEvent) ~= "function" then
+        stateLabel.Text = "Executor perlu VirtualInputManager MouseButtonEvent untuk capture Ghost."
         return
     end
     local px, py = playerPosition()
@@ -965,7 +1081,9 @@ startButton.MouseButton1Click:Connect(function()
     hunting = true
     startButton.Text = "HUNTING ON"
     startButton.BackgroundColor3 = Color3.fromRGB(46, 123, 70)
-    stateLabel.Text = "Auto hunting aktif • Ghost Jar tetap equipped"
+    stateLabel.Text = touchCaptureMode
+        and "Auto hunting aktif • Touch hold pada Ghost"
+        or "Auto hunting aktif • Mouse1 hold pada Ghost"
 end)
 
 stopButton.MouseButton1Click:Connect(function()
@@ -1043,9 +1161,9 @@ task.spawn(function()
             end
         elseif #ghosts > 0 and not bindMode then
             if mobileOnly then
-                stateLabel.Text = (mobileButtons.Left and mobileButtons.Right and mobileButtons.Punch)
+                stateLabel.Text = (mobileButtons.Left and mobileButtons.Right)
                     and "Mobile siap • ghost ditemukan • tekan Start Hunting"
-                    or "Ghost ditemukan • kontrol layar belum terbaca"
+                    or "Ghost ditemukan • kontrol gerak belum terbaca"
             else
                 stateLabel.Text = "Scanner aktif • ghost ditemukan • tekan Start Hunting"
             end
@@ -1058,4 +1176,4 @@ task.spawn(function()
     end
 end)
 
-print("[AGH] Loaded V10. Tile X/Y chase + stable free cursor + tracer ESP.")
+print("[AGH] Loaded V12. Tile X/Y chase + desktop Mouse1 hold / mobile touch hold + tracer ESP.")
