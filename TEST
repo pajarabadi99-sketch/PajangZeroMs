@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V13 TOUCH + MOUSE CAPTURE
+    AUTO GHOST HUNTER - GROWBLOX V14 AUTO GHOST JAR
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -14,13 +14,16 @@
       - Desktop: coordinate MouseButton1 DOWN until the Ghost reaches the player.
       - Touch device: VirtualInputManager SendTouchEvent Begin/End at the Ghost position.
       - Does not move the physical cursor or move the touch point during capture.
+      - After the Ghost reaches the player, discovers the real Ghost Jar item ID from Growblox item data.
+      - Places one Ghost Jar on the player's current foreground tile using the native SetTile routine.
+      - Locks onto that Ghost until its renderer disappears, then automatically selects the next Ghost.
       - Releases held input on capture, world transition, STOP, or UI close.
       - Reacquires runtime state when the player changes world.
 
-    Limitations:
-      - Desktop capture requires VirtualInputManager:SendMouseButtonEvent.
-      - Touch capture requires VirtualInputManager:SendTouchEvent; executor support must be tested in-game.
-      - Down+Jump depends on Growblox platform collision/control behavior.
+    Notes:
+      - Ghost Jar ID is resolved dynamically; no guessed item ID is hardcoded.
+      - Tile placement uses the native SetTile signature previously identified in the Growblox runtime.
+      - Desktop and touch input still depend on executor support.
       - Ghost kind is shown numerically because the kind mapping is unknown.
 ]]
 
@@ -57,6 +60,16 @@ local captureInput = {
     targetIndex = nil, targetRecord = nil, completedRecord = nil,
     lastError = nil, lastUpdate = 0, startedAt = 0, startDistance = nil, preferApi = "VirtualUser",
 }
+local jarFlow = {
+    record = nil, index = nil, stage = nil, nextRetryAt = 0,
+    placedAt = 0, tileX = nil, tileY = nil, itemId = nil,
+    worldRef = nil, lastMessage = nil, placeAttempts = 0,
+    inventoryBefore = nil, verified = false, verifyAt = 0,
+}
+local nativeSetTileFn = nil
+local ghostJarItemId = nil
+local jarDiscoveryAt = 0
+local jarDiscoveryDone = false
 local httpService = safeGetService("HttpService")
 local CONFIG_FILE = "AGH_Growblox_Config.json"
 local configLoaded = false
@@ -278,6 +291,222 @@ local function playerPosition()
     return nil, nil
 end
 
+
+-- Resolve the live Ghost Jar item ID from the item database held by
+-- world.ghosts.set (the Growblox runtime report exposes this table as an upvalue).
+local function findGhostJarId()
+    if ghostJarItemId then return ghostJarItemId end
+    local setFn = ghostManager and ghostManager.set
+    if type(setFn) ~= "function" then return nil end
+
+    for i = 1, 40 do
+        local candidate = getUpvalue(setFn, i)
+        if type(candidate) == "table" and countTable(candidate) > 1000 then
+            for itemKey, itemData in pairs(candidate) do
+                if type(itemData) == "table" then
+                    local name = rawget(itemData, "name") or rawget(itemData, "Name")
+                        or rawget(itemData, "displayName") or rawget(itemData, "title")
+                    if type(name) == "string" then
+                        local normalized = string.lower(name):gsub("[^%w]", "")
+                        if normalized == "ghostjar" then
+                            ghostJarItemId = tonumber(itemKey) or tonumber(rawget(itemData, "id"))
+                                or tonumber(rawget(itemData, "ID")) or tonumber(rawget(itemData, "itemId"))
+                            if ghostJarItemId then return ghostJarItemId end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function readConstants(fn)
+    if type(fn) ~= "function" then return {} end
+    local apis = {}
+    if type(getconsts) == "function" then apis[#apis + 1] = getconsts end
+    if type(getconstants) == "function" and getconstants ~= getconsts then apis[#apis + 1] = getconstants end
+    if debug and type(debug.getconstants) == "function" then apis[#apis + 1] = debug.getconstants end
+    for _, getter in ipairs(apis) do
+        local ok, values = pcall(getter, fn)
+        if ok and type(values) == "table" and next(values) ~= nil then return values end
+    end
+    return {}
+end
+
+local function looksLikeNativeSetTile(fn)
+    if type(fn) ~= "function" then return false end
+    local hasTile, hasPlacedAt, hasFlips = false, false, false
+    for _, value in pairs(readConstants(fn)) do
+        if value == "tile" or value == "SetTile" then hasTile = true end
+        if value == "placedAt" then hasPlacedAt = true end
+        if value == "flips" then hasFlips = true end
+    end
+    return hasTile and hasPlacedAt and hasFlips
+end
+
+local function discoverJarRuntime(force)
+    local now = os.clock()
+    if not force and jarDiscoveryDone and now - jarDiscoveryAt < 8 then return end
+    jarDiscoveryAt = now
+    findGhostJarId()
+
+    if not nativeSetTileFn and type(getgc) == "function" then
+        local ok, objects = pcall(getgc, true)
+        if ok and type(objects) == "table" then
+            for _, object in pairs(objects) do
+                if type(object) == "function" and looksLikeNativeSetTile(object) then
+                    nativeSetTileFn = object
+                    break
+                end
+            end
+        end
+    end
+    jarDiscoveryDone = true
+end
+
+local function inventoryCount(itemId)
+    if not itemId then return nil end
+    local inventory = apiRoot and rawget(apiRoot, "inv") or nil
+    local hasCount = type(inventory) == "table" and type(rawget(inventory, "count")) == "function"
+    local hasSlots = type(inventory) == "table" and type(rawget(inventory, "slots")) == "table"
+    if (not hasCount and not hasSlots) and type(getgc) == "function" then
+        local ok, objects = pcall(getgc, true)
+        if ok and type(objects) == "table" then
+            for _, object in pairs(objects) do
+                if type(object) == "table" and type(rawget(object, "slots")) == "table"
+                    and type(rawget(object, "count")) == "function"
+                    and type(rawget(object, "remove")) == "function" then
+                    inventory = object
+                    break
+                end
+            end
+        end
+    end
+    if type(inventory) ~= "table" then return nil end
+
+    local countFn = rawget(inventory, "count")
+    if type(countFn) == "function" then
+        local ok, amount = pcall(countFn, inventory, itemId)
+        if not ok then ok, amount = pcall(countFn, itemId) end
+        if ok and tonumber(amount) ~= nil then return tonumber(amount) end
+    end
+
+    local slots = rawget(inventory, "slots")
+    if type(slots) == "table" then
+        local direct = rawget(slots, itemId)
+        if type(direct) == "number" then return direct end
+        if type(direct) == "table" then
+            local amount = tonumber(rawget(direct, "count") or rawget(direct, "amount") or rawget(direct, "qty"))
+            if amount then return amount end
+        end
+        local total = 0
+        local found = false
+        for _, slot in pairs(slots) do
+            if type(slot) == "table" then
+                local slotId = tonumber(rawget(slot, "id") or rawget(slot, "itemId")
+                    or rawget(slot, "itemID") or rawget(slot, "item"))
+                if slotId == itemId then
+                    found = true
+                    total = total + (tonumber(rawget(slot, "count") or rawget(slot, "amount")
+                        or rawget(slot, "qty")) or 1)
+                end
+            end
+        end
+        if found then return total end
+    end
+    return nil
+end
+
+local function findSetTileRemote()
+    local replicated = safeGetService("ReplicatedStorage")
+    if not replicated then return nil end
+    local ok, descendants = pcall(function() return replicated:GetDescendants() end)
+    if not ok then return nil end
+    for _, object in ipairs(descendants) do
+        if object.Name == "SetTile" and (object:IsA("RemoteEvent") or object:IsA("RemoteFunction")) then
+            return object
+        end
+    end
+    return nil
+end
+
+local function getForegroundTile(x, y)
+    if not gameWorld or type(gameWorld.fg) ~= "table" then return nil end
+    local row = rawget(gameWorld.fg, y)
+    if type(row) ~= "table" then return nil end
+    return rawget(row, x)
+end
+
+local function placeGhostJarAtCharacter()
+    discoverJarRuntime(false)
+    local itemId = findGhostJarId()
+    if not itemId then
+        return false, "ID Ghost Jar belum ditemukan di database item Growblox"
+    end
+
+    local amount = inventoryCount(itemId)
+    if amount ~= nil and amount < 1 then
+        return false, "Ghost Jar tidak ditemukan di inventory / jumlah 0"
+    end
+
+    local px, py = playerPosition()
+    if not finiteNumber(px) or not finiteNumber(py) then
+        return false, "Koordinat tile karakter belum terbaca"
+    end
+
+    -- Growblox's player state is anchored around the feet. Convert it to the
+    -- foreground tile occupied by the character, matching the game's tile grid.
+    local tileX = math.floor(px)
+    local tileY = math.floor(py - 0.475)
+    local existing = getForegroundTile(tileX, tileY)
+    if existing ~= nil and existing ~= 0 then
+        if tonumber(existing) == itemId then
+            return true, "Ghost Jar sudah ada di tile karakter", tileX, tileY, itemId, amount
+        end
+        return false, string.format("Tile karakter (%d,%d) sedang terisi block lain", tileX, tileY)
+    end
+
+    local ok, result
+    if type(nativeSetTileFn) == "function" then
+        -- Native Growblox SetTile call signature identified in the previous runtime probe.
+        ok, result = pcall(nativeSetTileFn, "fg", tileX, tileY, itemId, false, false)
+        if ok and result == false then
+            return false, "Native SetTile menolak pemasangan Ghost Jar"
+        end
+    else
+        local remote = findSetTileRemote()
+        if not remote then
+            return false, "API pemasangan tile (native SetTile / Remote SetTile) tidak ditemukan"
+        end
+        if remote:IsA("RemoteEvent") then
+            ok, result = pcall(function() remote:FireServer("fg", tileX, tileY, itemId, false) end)
+        else
+            ok, result = pcall(function() return remote:InvokeServer("fg", tileX, tileY, itemId, false) end)
+        end
+    end
+
+    if not ok then return false, "Gagal memasang Ghost Jar: " .. tostring(result) end
+    return true, string.format("Ghost Jar dipasang di tile karakter (%d,%d)", tileX, tileY), tileX, tileY, itemId, amount
+end
+
+local function clearJarFlow()
+    jarFlow.record = nil
+    jarFlow.index = nil
+    jarFlow.stage = nil
+    jarFlow.nextRetryAt = 0
+    jarFlow.placedAt = 0
+    jarFlow.tileX = nil
+    jarFlow.tileY = nil
+    jarFlow.itemId = nil
+    jarFlow.worldRef = nil
+    jarFlow.lastMessage = nil
+    jarFlow.placeAttempts = 0
+    jarFlow.inventoryBefore = nil
+    jarFlow.verified = false
+    jarFlow.verifyAt = 0
+end
+
 -- UI -------------------------------------------------------------------------
 local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 8)
 if not playerGui then
@@ -434,7 +663,7 @@ make("UICorner", { CornerRadius = UDim.new(0, 7) }, stopButton)
 
 local footer = make("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 241), Size = UDim2.new(1, -24, 0, 18),
-    Font = Enum.Font.Gotham, Text = "Auto tap/hold Ghost • Ghost Jar equipped.", TextColor3 = Color3.fromRGB(145, 145, 145),
+    Font = Enum.Font.Gotham, Text = "Gun hold → Ghost Jar tile karakter → next Ghost.", TextColor3 = Color3.fromRGB(145, 145, 145),
     TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
 }, panel)
 
@@ -783,6 +1012,7 @@ end
 local function stopHunting(message)
     hunting = false
     activeTarget = nil
+    clearJarFlow()
     releaseAll()
     startButton.Text = "START HUNTING"
     startButton.BackgroundColor3 = Color3.fromRGB(157, 112, 16)
@@ -821,6 +1051,14 @@ local function distanceTo(ghost, px, py)
 end
 
 local function chooseTarget(ghosts, px, py)
+    -- Finish the Jar cycle on the same Ghost; do not jump to another target early.
+    if jarFlow.record then
+        for _, ghost in ipairs(ghosts) do
+            if ghost.record == jarFlow.record then return ghost end
+        end
+        return nil
+    end
+
     -- While capture input is held, never switch to another Ghost mid-capture.
     if captureInput.held then
         for _, ghost in ipairs(ghosts) do
@@ -890,6 +1128,33 @@ local function huntStep()
     if not hunting then return end
 
     local ghosts = getActiveGhosts()
+
+    -- The placed Jar is considered successful only after the same Ghost renderer
+    -- disappears. Until then, keep that target locked and do not chase another one.
+    if jarFlow.record then
+        if jarFlow.worldRef and gameWorld ~= jarFlow.worldRef then
+            clearJarFlow()
+            captureInput.completedRecord = nil
+            activeTarget = nil
+            stateLabel.Text = "World berganti • proses Ghost Jar di-reset"
+            return
+        end
+        local jarTargetVisible = false
+        for _, ghost in ipairs(ghosts) do
+            if ghost.record == jarFlow.record then
+                jarTargetVisible = true
+                break
+            end
+        end
+        if not jarTargetVisible then
+            clearJarFlow()
+            captureInput.completedRecord = nil
+            activeTarget = nil
+            stateLabel.Text = "Ghost tertangkap! Mencari Ghost berikutnya..."
+            return
+        end
+    end
+
     if captureInput.completedRecord then
         local stillVisible = false
         for _, ghost in ipairs(ghosts) do
@@ -946,18 +1211,86 @@ local function huntStep()
     local sameTileRowY = math.abs(dy) <= ROW_Y_TOLERANCE
     local captureInRange = math.abs(dx) <= 2.5 and math.abs(dy) <= 2.5
 
+    -- Once the Ghost is at the character, place the Jar once and wait for the
+    -- game to remove that Ghost. Retry placement slowly if inventory/API is not ready.
+    if jarFlow.record == target.record then
+        setHeld("Left", false)
+        setHeld("Right", false)
+        setHeld("Down", false)
+        setHeld("Jump", false)
+        releaseCapture()
+
+        if jarFlow.stage == "readyToPlace" and now >= (jarFlow.nextRetryAt or 0) then
+            local placed, reason, tileX, tileY, itemId, inventoryBefore = placeGhostJarAtCharacter()
+            if placed then
+                jarFlow.stage = "waitingForCapture"
+                jarFlow.placedAt = now
+                jarFlow.tileX, jarFlow.tileY, jarFlow.itemId = tileX, tileY, itemId
+                jarFlow.inventoryBefore = inventoryBefore
+                jarFlow.placeAttempts = (jarFlow.placeAttempts or 0) + 1
+                jarFlow.verifyAt = now + 1.35
+                jarFlow.verified = false
+                jarFlow.worldRef = gameWorld
+                jarFlow.lastMessage = reason
+                stateLabel.Text = reason .. " • memverifikasi pemasangan"
+            else
+                jarFlow.nextRetryAt = now + 2.0
+                jarFlow.lastMessage = reason
+                stateLabel.Text = "Menyiapkan Ghost Jar: " .. tostring(reason)
+            end
+        elseif jarFlow.stage == "waitingForCapture" then
+            if not jarFlow.verified and now >= (jarFlow.verifyAt or 0) then
+                local tileValue = getForegroundTile(jarFlow.tileX, jarFlow.tileY)
+                local tileItemId = type(tileValue) == "table"
+                    and tonumber(rawget(tileValue, "id") or rawget(tileValue, "itemId") or rawget(tileValue, "item"))
+                    or tonumber(tileValue)
+                local currentCount = inventoryCount(jarFlow.itemId)
+                local tileConfirmed = tileItemId == jarFlow.itemId
+                local inventoryChanged = jarFlow.inventoryBefore ~= nil and currentCount ~= nil
+                    and currentCount < jarFlow.inventoryBefore
+                if tileConfirmed or inventoryChanged then
+                    jarFlow.verified = true
+                    stateLabel.Text = "Ghost Jar terpasang • menunggu Ghost tertangkap"
+                elseif (jarFlow.placeAttempts or 0) < 3 then
+                    jarFlow.stage = "readyToPlace"
+                    jarFlow.nextRetryAt = now + 1.6
+                    stateLabel.Text = "Pemasangan belum terkonfirmasi • mencoba lagi"
+                else
+                    stateLabel.Text = "Ghost Jar belum terkonfirmasi di tile karakter • cek API/inventory"
+                    jarFlow.verifyAt = now + 4.0
+                end
+            else
+                stateLabel.Text = jarFlow.verified
+                    and "Ghost Jar terpasang • menunggu Ghost tertangkap"
+                    or "Ghost Jar dikirim • memverifikasi tile karakter"
+            end
+        else
+            stateLabel.Text = "Ghost sudah di karakter • menyiapkan Ghost Jar"
+        end
+        return
+    end
+
     -- If the Ghost has already been pulled into the character, release capture input and
-    -- mark this renderer record completed so it is not grabbed again on the next tick.
+    -- begin the Ghost Jar placement stage. The next Ghost is not selected until this
+    -- target disappears from Growblox's live ghost renderer.
     if captureInput.held and captureInput.targetRecord == target.record then
         updateCaptureOnGhost(target)
         if math.abs(dx) <= 0.65 and math.abs(dy) <= 0.65 then
             releaseCapture()
-            captureInput.completedRecord = target.record
             setHeld("Left", false)
             setHeld("Right", false)
             setHeld("Down", false)
             setHeld("Jump", false)
-            stateLabel.Text = "Ghost sampai ke karakter • input capture dilepas"
+            jarFlow.record = target.record
+            jarFlow.index = target.index
+            jarFlow.stage = "readyToPlace"
+            jarFlow.nextRetryAt = now
+            jarFlow.worldRef = gameWorld
+            jarFlow.placeAttempts = 0
+            jarFlow.inventoryBefore = nil
+            jarFlow.verified = false
+            jarFlow.verifyAt = 0
+            stateLabel.Text = "Ghost sampai ke karakter • memasang Ghost Jar"
             return
         end
 
@@ -1165,8 +1498,8 @@ startButton.MouseButton1Click:Connect(function()
     startButton.Text = "HUNTING ON"
     startButton.BackgroundColor3 = Color3.fromRGB(46, 123, 70)
     stateLabel.Text = touchCaptureMode
-        and "Auto hunting aktif • Touch hold pada Ghost"
-        or "Auto hunting aktif • Mouse1 hold pada Ghost"
+        and "Auto hunt aktif • Touch Ghost → Auto Jar"
+        or "Auto hunt aktif • Mouse1 Ghost → Auto Jar"
 end)
 
 stopButton.MouseButton1Click:Connect(function()
@@ -1202,6 +1535,7 @@ task.spawn(function()
             lastRuntimeRefresh = os.clock()
             refreshRuntime()
             refreshMobileControls()
+            discoverJarRuntime(false)
         end
         local ghosts = getActiveGhosts()
         countLabel.Text = "GHOST TERDETEKSI: " .. tostring(#ghosts)
@@ -1259,4 +1593,5 @@ task.spawn(function()
     end
 end)
 
-print("[AGH] Loaded V13. Tile X/Y chase + VirtualUser-first Mouse1, VIM fallback, moving Touch hold + tracer ESP.")
+discoverJarRuntime(true)
+print("[AGH] Loaded V14. Ghost Gun hold -> dynamic inventory Ghost Jar at player tile -> wait for catch -> next Ghost.")
