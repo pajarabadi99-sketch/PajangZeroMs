@@ -1,5 +1,5 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V12 TOUCH + MOUSE CAPTURE
+    AUTO GHOST HUNTER - GROWBLOX V13 TOUCH + MOUSE CAPTURE
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
@@ -45,13 +45,18 @@ local function safeGetService(name)
 end
 
 local VirtualInputManager = safeGetService("VirtualInputManager")
+local VirtualUser = safeGetService("VirtualUser")
 local alive = true
 local hunting = false
 local bindMode = nil
 local keybinds = { Left = nil, Right = nil, Down = nil, Jump = nil }
 local heldKeys = {}
 local activeTarget = nil
-local captureInput = { held = false, mode = nil, x = nil, y = nil, targetIndex = nil, targetRecord = nil, completedRecord = nil }
+local captureInput = {
+    held = false, mode = nil, api = nil, x = nil, y = nil,
+    targetIndex = nil, targetRecord = nil, completedRecord = nil,
+    lastError = nil, lastUpdate = 0, startedAt = 0, startDistance = nil, preferApi = "VirtualUser",
+}
 local httpService = safeGetService("HttpService")
 local CONFIG_FILE = "AGH_Growblox_Config.json"
 local configLoaded = false
@@ -587,53 +592,107 @@ local function releaseCapture()
             end)
         end
     elseif captureInput.mode == "mouse" then
-        if VirtualInputManager and type(VirtualInputManager.SendMouseButtonEvent) == "function" then
+        if captureInput.api == "VirtualUser" and VirtualUser then
+            pcall(function()
+                VirtualUser:Button1Up(Vector2.new(x, y), workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new())
+            end)
+        elseif VirtualInputManager and type(VirtualInputManager.SendMouseButtonEvent) == "function" then
             pcall(function()
                 VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
             end)
         end
     end
     captureInput.held = false
-    captureInput.mode = nil
+    captureInput.mode, captureInput.api = nil, nil
     captureInput.x, captureInput.y = nil, nil
     captureInput.targetIndex, captureInput.targetRecord = nil, nil
+    captureInput.lastUpdate = 0
 end
 
 local function holdOnGhost(ghost)
     if captureInput.held then return captureInput.targetRecord == ghost.record end
     local x, y = ghostScreenPosition(ghost)
-    if not x then return false end
+    if not x then
+        captureInput.lastError = "Koordinat layar Ghost tidak terbaca"
+        return false
+    end
 
-    local ok = false
+    local ok, err = false, nil
     if touchCaptureMode then
         if not VirtualInputManager or type(VirtualInputManager.SendTouchEvent) ~= "function" then
+            captureInput.lastError = "SendTouchEvent tidak tersedia"
             return false
         end
-        -- Roblox VirtualInputManager touch signature: (touchId, state, x, y).
-        -- Touch id 1 is reserved by this script and kept down until releaseCapture().
-        ok = pcall(function()
+        ok, err = pcall(function()
+            -- Begin starts one persistent finger. Change events below keep that
+            -- finger on the rendered Ghost while it is being pulled in.
             VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Begin.Value, x, y)
         end)
-        if ok then captureInput.mode = "touch" end
-    else
-        if not VirtualInputManager or type(VirtualInputManager.SendMouseButtonEvent) ~= "function" then
-            return false
+        if ok then
+            captureInput.mode, captureInput.api = "touch", "VirtualInputManager"
         end
-        -- Do NOT call SendMouseMoveEvent: coordinates are only the click target.
-        ok = pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-        end)
-        if ok then captureInput.mode = "mouse" end
+    else
+        -- Try VirtualUser first: it presses Mouse1 at the supplied screen point
+        -- without using mousemoveabs/mousemoverel or steering the physical cursor.
+        if captureInput.preferApi == "VirtualUser" and VirtualUser
+            and type(VirtualUser.Button1Down) == "function" then
+            ok, err = pcall(function()
+                pcall(function() VirtualUser:CaptureController() end)
+                VirtualUser:Button1Down(
+                    Vector2.new(x, y),
+                    workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.new()
+                )
+            end)
+            if ok then captureInput.mode, captureInput.api = "mouse", "VirtualUser" end
+        end
+
+        -- Fallback to VirtualInputManager. Also used first when VirtualUser is
+        -- unavailable or has thrown an error.
+        if not ok and VirtualInputManager and type(VirtualInputManager.SendMouseButtonEvent) == "function" then
+            ok, err = pcall(function()
+                VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            end)
+            if ok then captureInput.mode, captureInput.api = "mouse", "VirtualInputManager" end
+        end
+
+        if not ok and not err then err = "Mouse1 input tidak tersedia" end
     end
 
     if not ok then
-        captureInput.mode = nil
+        captureInput.mode, captureInput.api = nil, nil
+        captureInput.lastError = tostring(err or "Input capture ditolak executor")
         return false
     end
+
     captureInput.held = true
     captureInput.x, captureInput.y = x, y
     captureInput.targetIndex, captureInput.targetRecord = ghost.index, ghost.record
+    captureInput.lastError = nil
+    captureInput.lastUpdate = os.clock()
+    captureInput.startedAt = os.clock()
+    local px, py = playerPosition()
+    captureInput.startDistance = (px and py) and (math.abs(ghost.x - px) + math.abs(ghost.y - py)) or nil
     return true
+end
+
+local function updateCaptureOnGhost(ghost)
+    if not captureInput.held or captureInput.targetRecord ~= ghost.record then return end
+    -- Mobile touches are persistent fingers: send Change so the finger follows
+    -- the live Ghost renderer instead of staying at its old screen coordinate.
+    if captureInput.mode == "touch" and os.clock() - (captureInput.lastUpdate or 0) >= 0.10 then
+        local x, y = ghostScreenPosition(ghost)
+        if x then
+            local ok, err = pcall(function()
+                VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Change.Value, x, y)
+            end)
+            if ok then
+                captureInput.x, captureInput.y = x, y
+                captureInput.lastUpdate = os.clock()
+            else
+                captureInput.lastError = tostring(err)
+            end
+        end
+    end
 end
 
 local function sendKey(key, down)
@@ -890,6 +949,7 @@ local function huntStep()
     -- If the Ghost has already been pulled into the character, release capture input and
     -- mark this renderer record completed so it is not grabbed again on the next tick.
     if captureInput.held and captureInput.targetRecord == target.record then
+        updateCaptureOnGhost(target)
         if math.abs(dx) <= 0.65 and math.abs(dy) <= 0.65 then
             releaseCapture()
             captureInput.completedRecord = target.record
@@ -898,33 +958,55 @@ local function huntStep()
             setHeld("Down", false)
             setHeld("Jump", false)
             stateLabel.Text = "Ghost sampai ke karakter • input capture dilepas"
+            return
+        end
+
+        local currentDistance = math.abs(dx) + math.abs(dy)
+        local madeProgress = captureInput.startDistance
+            and (captureInput.startDistance - currentDistance) >= 0.22
+        if madeProgress then
+            captureInput.startDistance = currentDistance
+            captureInput.startedAt = now
+        elseif not touchCaptureMode and now - (captureInput.startedAt or now) >= 1.45 then
+            -- Some executors report a successful call even when the game does not
+            -- receive it. Release and retry with the other supported desktop API.
+            local previousApi = captureInput.api
+            releaseCapture()
+            captureInput.preferApi = previousApi == "VirtualUser" and "VirtualInputManager" or "VirtualUser"
+            stateLabel.Text = "Mouse1 belum menarik Ghost • mencoba jalur input lain"
         else
             setHeld("Left", false)
             setHeld("Right", false)
             setHeld("Down", false)
             setHeld("Jump", false)
-            stateLabel.Text = "Menahan input • menarik Ghost ke karakter"
+            stateLabel.Text = touchCaptureMode
+                and "Menahan Touch • menarik Ghost ke karakter"
+                or "Menahan Mouse1 • menarik Ghost ke karakter"
+            return
         end
-        return
     end
 
     -- Capture starts only inside the 5x5 tile area. A Mouse1 or Touch DOWN is
     -- sent at the Ghost's rendered position and held until it reaches the player.
     if captureInRange then
-        setHeld("Left", false)
-        setHeld("Right", false)
-        setHeld("Down", false)
-        setHeld("Jump", false)
         if holdOnGhost(target) then
+            setHeld("Left", false)
+            setHeld("Right", false)
+            setHeld("Down", false)
+            setHeld("Jump", false)
             stateLabel.Text = touchCaptureMode
                 and "Touch ditahan • Ghost ditarik ke posisi karakter"
-                or "Mouse1 ditahan • Ghost ditarik ke posisi karakter"
+                or (captureInput.api == "VirtualUser"
+                    and "VirtualUser hold aktif • menarik Ghost"
+                    or "Mouse1 ditahan • Ghost ditarik ke posisi karakter")
+            return
         else
-            stateLabel.Text = touchCaptureMode
-                and "Touch hold gagal • executor perlu VIM SendTouchEvent"
-                or "Mouse1 hold gagal • executor perlu VIM mouse input"
+            -- Previous V12 stopped right here when the executor rejected the
+            -- input. Keep pathing so the hunter does not freeze at the edge of
+            -- the capture radius; retry the capture on the next scan tick.
+            local reason = tostring(captureInput.lastError or "input belum diterima")
+            stateLabel.Text = "Capture gagal • mencoba ulang sambil mendekat: " .. string.sub(reason, 1, 55)
         end
-        return
     end
 
     -- Never move the user's physical mouse pointer from the automation loop.
@@ -1069,8 +1151,9 @@ startButton.MouseButton1Click:Connect(function()
             stateLabel.Text = "Executor HP belum menyediakan VIM SendTouchEvent."
             return
         end
-    elseif not VirtualInputManager or type(VirtualInputManager.SendMouseButtonEvent) ~= "function" then
-        stateLabel.Text = "Executor perlu VirtualInputManager MouseButtonEvent untuk capture Ghost."
+    elseif (not VirtualInputManager or type(VirtualInputManager.SendMouseButtonEvent) ~= "function")
+        and (not VirtualUser or type(VirtualUser.Button1Down) ~= "function") then
+        stateLabel.Text = "Executor tidak menyediakan Mouse1 input (VIM / VirtualUser)."
         return
     end
     local px, py = playerPosition()
@@ -1176,4 +1259,4 @@ task.spawn(function()
     end
 end)
 
-print("[AGH] Loaded V12. Tile X/Y chase + desktop Mouse1 hold / mobile touch hold + tracer ESP.")
+print("[AGH] Loaded V13. Tile X/Y chase + VirtualUser-first Mouse1, VIM fallback, moving Touch hold + tracer ESP.")
