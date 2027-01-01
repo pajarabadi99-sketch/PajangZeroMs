@@ -1741,4 +1741,4 @@ task.spawn(function()
 end)
 
 discoverJarRuntime(true)
-print("[AGH] Loaded V17. Gun aim fixed at +1 tile in front; yellow ring marks aim point; held through Jar placement until capture confirmation.")
+print("[AGH] Loaded V18 Cursor Aim. Cursor moves to +1 tile in front; Mouse1 held through Jar placement until capture confirmation.")
