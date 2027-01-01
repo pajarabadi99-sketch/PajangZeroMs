@@ -1,11 +1,11 @@
 --[[
-    AUTO GHOST HUNTER - GROWBLOX V16 FRONT-TILE GUN AIM
+    AUTO GHOST HUNTER - GROWBLOX V17 FRONT-TILE GUN AIM (NO ESP LINE)
     GameId support: 10793936695 / 10773501077
 
     Scanner/ESP:
       - Dynamically reacquires the pooled ghost renderer from each active world.
       - Uses renderer frame/x/y/kind; does not assume Workspace NPCs.
-      - Shows a box and tracer for visible Ghosts.
+      - Shows a box only for visible Ghosts; ESP line is disabled.
 
     Hunting:
       - Saves movement keybinds silently (Left / Right / Down / Jump).
@@ -701,16 +701,10 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
--- ESP widgets are overlaid using the actual renderer frame's screen rectangle.
+-- ESP box widgets are overlaid using the actual renderer frame's screen rectangle; no line.
 local espWidgets = {}
 local function getEspWidget(index)
     if espWidgets[index] then return espWidgets[index] end
-    local tracer = make("Frame", {
-        Name = "GhostTracer_" .. tostring(index), BackgroundColor3 = Color3.fromRGB(255, 205, 45),
-        BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(0, 2),
-        Visible = false, ZIndex = 40, Active = false, Selectable = false,
-    }, screenGui)
-    pcall(function() tracer.Interactable = false end)
     local box = make("Frame", {
         Name = "GhostESP_" .. tostring(index), BackgroundTransparency = 1,
         BorderSizePixel = 2, BorderColor3 = Color3.fromRGB(255, 204, 35),
@@ -726,7 +720,7 @@ local function getEspWidget(index)
     }, box)
     pcall(function() tag.Interactable = false end)
     make("UICorner", { CornerRadius = UDim.new(0, 3) }, tag)
-    espWidgets[index] = { box = box, tag = tag, tracer = tracer }
+    espWidgets[index] = { box = box, tag = tag }
     return espWidgets[index]
 end
 
@@ -759,20 +753,7 @@ local function setEsp(index, frame, label)
     end)
     if not ok or not visible or not pos or not size then
         widget.box.Visible = false
-        widget.tracer.Visible = false
         return false
-    end
-    local ghostCenter = Vector2.new(pos.X + size.X * 0.5, pos.Y + size.Y * 0.5)
-    local origin = playerViewCenter(frame)
-    if origin then
-        local delta = ghostCenter - origin
-        local length = delta.Magnitude
-        widget.tracer.Position = UDim2.fromOffset(origin.X + delta.X * 0.5, origin.Y + delta.Y * 0.5)
-        widget.tracer.Size = UDim2.fromOffset(length, 2)
-        widget.tracer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
-        widget.tracer.Visible = length > 4
-    else
-        widget.tracer.Visible = false
     end
     widget.box.Position = UDim2.fromOffset(pos.X - 4, pos.Y - 4)
     widget.box.Size = UDim2.fromOffset(math.max(size.X + 8, 24), math.max(size.Y + 8, 24))
@@ -828,7 +809,7 @@ end
 -- Gun aim is NOT placed on the Ghost sprite. Growblox pulls a Ghost toward
 -- the gun's aim point, which must be exactly one tile in front of the player.
 -- The Ghost renderer shares the playfield parent; its center is the camera/player
--- anchor used by the ESP tracer. The runtime exposes TileSize=32 and a 64px
+-- camera/player anchor. The runtime exposes TileSize=32 and a 64px
 -- ghost-render reference size, so the one-tile offset scales with the live UI.
 local function facingFromValue(value)
     if type(value) == "string" then
@@ -1663,7 +1644,6 @@ task.spawn(function()
         for index, widget in pairs(espWidgets) do
             if not shown[index] then
                 widget.box.Visible = false
-                widget.tracer.Visible = false
             end
         end
 
@@ -1680,7 +1660,6 @@ task.spawn(function()
         end)
         if not bossFound and espWidgets.BOSS then
             espWidgets.BOSS.box.Visible = false
-            espWidgets.BOSS.tracer.Visible = false
         end
 
         if hunting then
@@ -1707,4 +1686,4 @@ task.spawn(function()
 end)
 
 discoverJarRuntime(true)
-print("[AGH] Loaded V16. Gun aim fixed at +1 tile in front; yellow ring marks aim point; held through Jar placement until capture confirmation.")
+print("[AGH] Loaded V17. Gun aim fixed at +1 tile in front; yellow ring marks aim point; held through Jar placement until capture confirmation.")
